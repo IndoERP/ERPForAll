@@ -442,6 +442,16 @@ async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &
         let (_, total, same) = generate(tx, &dialog).await;
         assert_eq!(total, Cell::Decimal(Decimal::from(15_666_667)));
         assert_eq!(same, content);
+        tx.execute(
+            "UPDATE hr_payslip SET net_amount=0.4 WHERE run_id=$1 AND employee_id=$2",
+            &[&november.int().unwrap(), &people[0].int().unwrap()],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let (recipients, total, _) = generate(tx, &dialog).await;
+        assert_eq!(recipients, Cell::Int(1));
+        assert_eq!(total, Cell::Decimal(Decimal::from(5_666_667)));
     }
 }
 

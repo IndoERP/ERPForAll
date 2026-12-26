@@ -218,6 +218,11 @@ async fn employee_totals(
                 .ok_or_else(|| Error::validation("Beneficiary total exceeds decimal precision."))?;
         }
     }
+    // Slips computed before payroll rounded to whole rupiah can still have a fraction.
+    let rupiah = Increment::new(Decimal::ONE)?;
+    for amount in totals.values_mut() {
+        *amount = rupiah.quantize(*amount, RoundingMode::HalfAwayFromZero)?;
+    }
     totals.retain(|_, amount| !amount.is_zero());
     Ok(totals)
 }
@@ -376,10 +381,7 @@ pub(super) async fn payments(
     }
     let mut payments = Vec::new();
     let mut left_out = Vec::new();
-    // Slips computed before payroll rounded to whole rupiah can still have a fraction.
-    let rupiah = Increment::new(Decimal::ONE)?;
     for (employee, amount) in totals {
-        let amount = rupiah.quantize(amount, RoundingMode::HalfAwayFromZero)?;
         let name = names.get(&employee).map_or("", String::as_str);
         if amount.is_sign_negative() {
             left_out.push(format!(
