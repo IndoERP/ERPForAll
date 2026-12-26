@@ -608,7 +608,7 @@ async fn outbox_job_delivery(
             && tokio::time::Instant::now() >= next_mail_recovery
         {
             next_mail_recovery = tokio::time::Instant::now() + Duration::from_secs(60);
-            if let Err(error) = crate::mail_outgoing::recover_stopped(owner).await {
+            if let Err(error) = crate::mail_outgoing::recover_stopped(auth.orm()).await {
                 tracing::error!(kind=?error.kind(), "could not reconcile stopped outgoing email jobs");
             }
         }
