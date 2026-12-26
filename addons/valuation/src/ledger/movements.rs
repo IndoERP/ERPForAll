@@ -304,7 +304,11 @@ async fn process_book(
     let mut po_line = None;
     let mut foreign = None;
     let mut std = None;
-    if matches!(m.flow, Flow::Receipt | Flow::Gain | Flow::ProductionIn)
+    let returned = matches!(m.flow, Flow::CustomerReturn | Flow::VendorReturn);
+    // Goods that moved before the book started have no entry to undo. They come back, or leave, at
+    // the present cost like any other movement of the opening stock.
+    let unrecorded = returned && returns::before_book(tx, m, p.book_id).await?;
+    if (unrecorded || matches!(m.flow, Flow::Receipt | Flow::Gain | Flow::ProductionIn))
         && method == costing::Method::Standard
     {
         std = crate::adjustment::standard_at(tx, m.company, p.book_id, m.product, u.site, m.date)
@@ -314,7 +318,7 @@ async fn process_book(
         "Inventory · {event} · stock move #{} · line #{}",
         m.movement, m.line
     );
-    if matches!(m.flow, Flow::CustomerReturn | Flow::VendorReturn) {
+    if returned && !unrecorded {
         return returns::post(env, tx, m, &p, u, balance, method, cur, inc, &label).await;
     }
     if m.flow == Flow::Transfer {
@@ -334,6 +338,7 @@ async fn process_book(
             Flow::ProductionIn => p
                 .wip_id
                 .ok_or_else(|| Error::validation("Configure the work in progress account."))?,
+            Flow::CustomerReturn => p.cogs_id,
             _ => p.adjustment_id,
         };
         let actual = if m.flow == Flow::Receipt {
@@ -363,7 +368,8 @@ async fn process_book(
                 ))?).ok_or_else(arithmetic)?,
             }
         } else {
-            // A count gain uses the current unit cost, or a configured initial cost.
+            // A count gain and a return of goods sold before the book started use the current unit
+            // cost, or a configured initial cost.
             let unit = if let Some(price) = std {
                 price
             } else if balance.qty > Decimal::ZERO {
@@ -411,6 +417,9 @@ async fn process_book(
                 Error::invariant("A deferred delivery requires its interim account.")
             })?,
             Flow::Delivery => p.cogs_id,
+            Flow::VendorReturn => returns::billed_account(env, tx, m)
+                .await?
+                .unwrap_or(p.grni_id),
             Flow::ProductionOut => p
                 .wip_id
                 .ok_or_else(|| Error::validation("Configure the work in progress account."))?,

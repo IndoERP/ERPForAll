@@ -32,6 +32,7 @@ async fn account(tx: &mut Transaction, company: i64, code: &str, kind: &str) -> 
     .unwrap()
 }
 
+#[derive(Clone, Copy)]
 struct Config {
     company: i64,
     book: i64,
