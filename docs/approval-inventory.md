@@ -266,7 +266,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [survey](../addons/survey/src/public.rs) | Complete a questionnaire | Respondent link and scoring rules | Save the response and notify extensions without approving another document | None | [#305][305] | [Test](../crates/erp-suite-survey/tests/responses.rs) |
 | [sign](../addons/sign/src/recipient.rs) | Sign or decline a document | Recipient consent | Keep signature authentication and completion evidence | Control | [#296][296] | Source |
 | [calendar](../addons/calendar/src/meetings.rs) | Respond to invitations | Attendee responses | Keep participant consent | Control | [#296][296] | Source |
-| [mass_mailing](../addons/mass_mailing/src/campaign.rs) | Schedule or send a campaign | Audience and sender controls | Preserve consent and delivery restrictions | Control | [#296][296] | Source |
+| [mass_mailing](../addons/mass_mailing/src/campaign.rs) | Schedule, cancel or resume a campaign | Audience and sender controls | Preserve consent and delivery restrictions | Control | [#296][296] | [Test](../crates/erp-suite-sale/tests/email_campaigns.rs) |
 | [mass_mailing_grid](../addons/mass_mailing_grid/manifest.toml) | Read campaign performance | Reporting grid | Show campaign totals | None | [#296][296] | Source |
 | [link_tracker](../addons/link_tracker/src/lib.rs) | Create a campaign link | Operator destination checks | Preserve destination controls | Control | [#296][296] | Source |
 | [utm](../addons/utm/src/lib.rs) | Maintain attribution | Campaign metadata | Track channels, sources and campaigns | None | [#296][296] | Source |

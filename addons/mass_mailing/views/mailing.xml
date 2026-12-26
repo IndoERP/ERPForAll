@@ -11,7 +11,9 @@
     <field name="name">mailing.mailing.form</field><field name="model">mailing.mailing</field>
     <field name="arch" type="xml"><form string="Email Campaign">
       <header><button name="action_schedule" type="object" string="Queue Campaign" class="btn-primary" invisible="state != 'draft'" confirm="Queue this campaign for subscribed recipients at the scheduled time?"/>
-        <field name="state" widget="statusbar" readonly="1"/></header>
+        <button name="action_schedule" type="object" string="Resume Sending" class="btn-primary" invisible="not stalled" confirm="Continue with the recipients who are still missing? Nobody receives this campaign twice."/>
+        <button name="action_cancel" type="object" string="Cancel Campaign" invisible="state != 'scheduled'" confirm="Stop this campaign? It returns to draft if no recipient was queued yet. Emails that already left cannot be recalled."/>
+        <field name="state" widget="statusbar" statusbar_visible="draft,scheduled,queued" readonly="1"/></header>
       <sheet>
         <div class="oe_title"><h1><field name="name" readonly="state != 'draft'"/></h1></div>
         <group>
@@ -19,6 +21,7 @@
             <field name="audience_tag" readonly="state != 'draft'"/><field name="scheduled_at" readonly="state != 'draft'"/></group>
           <group string="Message"><field name="template_id" readonly="state != 'draft'" domain="[('code','=like','mailing.%')]"/>
             <field name="tracked_link_id" readonly="state != 'draft'"/></group>
+          <group string="Delivery" invisible="not stalled"><field name="stalled"/></group>
         </group>
         <notebook>
           <page string="Attribution"><group><field name="team_id" readonly="state != 'draft'"/><field name="source_id" readonly="state != 'draft'"/><field name="medium_id" readonly="state != 'draft'"/><field name="campaign_id" readonly="state != 'draft'"/></group></page>

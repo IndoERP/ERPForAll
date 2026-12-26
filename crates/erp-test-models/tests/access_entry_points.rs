@@ -2278,6 +2278,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "finds one keyset page of follower rows of a record the caller was already checked to read, then hands the rows back in the caller's own environment, so a superuser recordset never leaves the method",
     ),
     (
+        "mass_mailing/campaign.rs::action_cancel",
+        1,
+        "cancels only the sending job of the locked campaign, after the caller's write access was checked; the job may belong to the colleague who queued it",
+    ),
+    (
         "mail/mail_thread.rs::unfollow",
         1,
         "deletes the follower rows `subscriptions` found for the requested partners, after the caller's write access (or, for only their own partner, read access) was checked; the follower rows are not readable by every caller who may stop following",

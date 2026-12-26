@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Email campaigns run by ordinary campaign operators, with the real policy, queue and outbox and
+//! a relay that the test switches.
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "integration fixtures and assertions"
+)]
+
+#[allow(dead_code, reason = "only the users are needed here")]
+#[path = "support/report_access.rs"]
+mod report_access;
+#[path = "support/report_frame.rs"]
+mod report_frame;
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use erp_addon_mail::outgoing::{Delivery, Envelope, PreparedSender, Transport, TransportService};
+use erp_modules::{AddonIndex, InitOptions, ModuleName, ModuleSystem};
+use erp_orm::jobs::{JobRunner, StepArgs, StepOutcome};
+use erp_orm::{BeginOptions, Context, GenerationAttachment, Orm, Records, SUPERUSER_ID, UserId};
+use erp_sdk::{BoxFuture, Cell, DateTime, Error, RawVals, Result, Transaction, Value};
+use erp_testkit::{TemplateDb, TestDb};
+use serde_json::json;
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Unconfigured,
+    Accept,
+}
+
+struct Relay {
+    mode: Mutex<Mode>,
+    sent: Arc<Mutex<Vec<Envelope>>>,
+}
+
+impl Transport for Relay {
+    fn prepare<'a>(
+        &'a self,
+        _tx: &'a mut Transaction,
+        _company: i64,
+    ) -> BoxFuture<'a, Result<Box<dyn PreparedSender>>> {
+        Box::pin(async move {
+            let mode = *self.mode.lock().unwrap();
+            if matches!(mode, Mode::Unconfigured) {
+                return Err(Error::validation("No relay for this company."));
+            }
+            Ok(Box::new(Sender(Arc::clone(&self.sent))) as Box<dyn PreparedSender>)
+        })
+    }
+}
+
+struct Sender(Arc<Mutex<Vec<Envelope>>>);
+
+impl PreparedSender for Sender {
+    fn send(self: Box<Self>, email: Envelope) -> BoxFuture<'static, Delivery> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(email);
+            Delivery::Accepted
+        })
+    }
+}
+
+/// A company with two campaign operators.
+struct World {
+    db: TestDb,
+    orm: Orm,
+    relay: Arc<Relay>,
+    company: i64,
+    author: i64,
+    colleague: i64,
+}
+
+fn system(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
+    let mut index = AddonIndex::new(true);
+    index.add_dev_path(
+        std::env::var_os("ERP_TEST_ADDONS_ROOT")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons"))
+            .canonicalize()
+            .unwrap(),
+    );
+    let identities = index
+        .discover_entries()
+        .unwrap()
+        .into_iter()
+        .map(|(name, entry)| {
+            let snapshot = erp_modules::artifact_identity::ArtifactSnapshot::capture(
+                name.as_str(),
+                Path::new(entry.source_location()),
+            )
+            .unwrap();
+            (name, snapshot.digest().to_owned())
+        })
+        .collect();
+    ModuleSystem::builder(pool, index)
+        .native_artifact_identities(identities)
+        .view_types(erp_addon_web::view_type_contributions())
+        .require_core_tables(erp_security::auth::core_tables())
+        .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
+        .code([
+            &erp_addon_base::ADDON,
+            &erp_addon_web::ADDON,
+            &erp_addon_mail::ADDON,
+            &erp_addon_utm::ADDON,
+            &erp_addon_sales_team::ADDON,
+            &erp_addon_link_tracker::ADDON,
+            &erp_addon_mass_mailing::ADDON,
+        ])
+        .build()
+        .unwrap()
+}
+
+impl World {
+    async fn new() -> Self {
+        let db = TemplateDb::clone_or_init("erp-suite-sale:mass_mailing:v1", |pool| async move {
+            let system = system(pool);
+            let initialized = Box::pin(system.initialize(InitOptions::new()))
+                .await
+                .map_err(|e| e.to_string())?;
+            assert!(initialized.post_commit.is_clean());
+            let installed = Box::pin(system.button_immediate_install(
+                &system.system_env(Context::new()),
+                &[ModuleName::new("mass_mailing").unwrap()],
+            ))
+            .await
+            .map_err(|e| e.to_string())?;
+            assert!(
+                installed.post_commit.is_clean(),
+                "{:?}",
+                installed.post_commit
+            );
+            Ok::<(), String>(())
+        })
+        .await
+        .unwrap();
+        let installed = Box::pin(system(db.pool().clone()).load())
+            .await
+            .unwrap()
+            .orm;
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = number(&mut tx, "SELECT min(id)::bigint FROM res_company", 0).await;
+        report_access::admin(&mut tx, company).await;
+        let marketer = [("mass_mailing", "group_marketer")];
+        let author = report_access::user(&mut tx, "author", company, &marketer).await;
+        let colleague = report_access::user(&mut tx, "colleague", company, &marketer).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let registry = Arc::clone(installed.registry());
+        let relay = Arc::new(Relay {
+            mode: Mutex::new(Mode::Unconfigured),
+            sent: Arc::default(),
+        });
+        let published = installed
+            .env(SUPERUSER_ID, Context::new())
+            .generation_attachment::<erp_views::PublishedViewTypes>()
+            .unwrap();
+        let orm = report_access::policy_orm(&db, &installed)
+            .await
+            .rebuild(Arc::clone(&registry))
+            .generation_attachment(GenerationAttachment::new(Arc::clone(&registry), published))
+            .generation_attachment(GenerationAttachment::new(
+                Arc::clone(&registry),
+                Arc::new(erp_sdk::PublicOrigin("https://erp.example.test".into())),
+            ))
+            .generation_attachment(GenerationAttachment::new(
+                Arc::clone(&registry),
+                Arc::new(TransportService(Arc::clone(&relay) as Arc<dyn Transport>)),
+            ))
+            .build()
+            .unwrap();
+        Self {
+            db,
+            orm,
+            relay,
+            company,
+            author,
+            colleague,
+        }
+    }
+
+    async fn begin(&self, user: i64) -> Transaction {
+        erp_testkit::begin_audited_fixture_with(
+            &self.orm,
+            BeginOptions::new(UserId::new(user).unwrap())
+                .context(Context::new().with_company_id(self.company)),
+        )
+        .await
+        .unwrap()
+    }
+
+    /// One button of the campaign form, in the user's own transaction.
+    async fn press(&self, user: i64, campaign: i64, button: &'static str) -> Result<()> {
+        let mut tx = self.begin(user).await;
+        let row = open(&tx, "mailing.mailing", campaign);
+        row.call::<(), ()>(&mut tx, button, ()).await?;
+        tx.commit().await
+    }
+
+    #[track_caller]
+    fn relay(&self, mode: Mode) {
+        *self.relay.mode.lock().unwrap() = mode;
+    }
+
+    fn sent(&self) -> Vec<Envelope> {
+        std::mem::take(&mut *self.relay.sent.lock().unwrap())
+    }
+
+    /// Work through everything that is queued.
+    async fn work(&self) {
+        let runner = JobRunner::builder(
+            self.orm.clone(),
+            erp_security::jobs::SecurityJobPrincipalResolver,
+        )
+        .only_caller_kinds(&[
+            "mass_mailing.send_campaign".into(),
+            erp_addon_mail::outgoing::KIND.into(),
+        ])
+        .unwrap()
+        .build()
+        .unwrap();
+        loop {
+            let jobs = runner.claim(32).await.unwrap();
+            if jobs.is_empty() {
+                break;
+            }
+            for job in jobs {
+                runner.run_claimed(job).await.unwrap();
+            }
+        }
+    }
+
+    /// The first chunk of the sending job, as the queue runs it before a worker stops.
+    async fn first_chunk(&self, user: i64, campaign: i64) {
+        let mut tx = self.begin(user).await;
+        let args = StepArgs {
+            payload: json!({"id": campaign}),
+            progress: None,
+            attempt: 1,
+        };
+        let done: StepOutcome = tx
+            .env()
+            .records("mailing.mailing")
+            .unwrap()
+            .call(&mut tx, "_send_chunk", (args,))
+            .await
+            .unwrap();
+        assert!(!done.finished);
+        tx.commit().await.unwrap();
+    }
+
+    /// Status and whether sending stopped, as the operator reads them on the form.
+    async fn shown(&self, campaign: i64) -> (String, bool) {
+        let mut tx = self.begin(self.colleague).await;
+        let row = open(&tx, "mailing.mailing", campaign);
+        let state = text(&mut tx, &row, "state").await;
+        let stalled = row.cell(&mut tx, "stalled").await.unwrap() == Cell::Bool(true);
+        tx.rollback().await.unwrap();
+        (state, stalled)
+    }
+
+    async fn count(&self, sql: &str, id: i64) -> i64 {
+        let mut tx = self.begin(self.author).await;
+        let found = number(&mut tx, sql, id).await;
+        tx.rollback().await.unwrap();
+        found
+    }
+}
+
+const JOBS: &str = "SELECT count(*) FROM erp_job WHERE dedup_key='mailing:'||$1::bigint";
+const TRACES: &str = "SELECT count(*) FROM mailing_trace WHERE mailing_id=$1::bigint";
+
+/// `sql` uses its parameter or not; the condition keeps the statement's one parameter typed.
+async fn number(tx: &mut Transaction, sql: &str, id: i64) -> i64 {
+    let rows = if sql.contains("$1") {
+        tx.query(sql, &[&id]).await
+    } else {
+        tx.query(sql, &[]).await
+    };
+    rows.unwrap()[0].get(0)
+}
+
+fn open(tx: &Transaction, model: &str, id: i64) -> Records {
+    tx.env().records(model).unwrap().browse([id]).unwrap()
+}
+
+async fn text(tx: &mut Transaction, row: &Records, field: &str) -> String {
+    match row.cell(tx, field).await.unwrap() {
+        Cell::Str(value) => value.to_string(),
+        Cell::Null => String::new(),
+        other => panic!("{field}: {other:?}"),
+    }
+}
+
+fn vals(fields: &[(&'static str, Cell)]) -> RawVals {
+    fields.iter().fold(RawVals::new(), |row, (name, cell)| {
+        row.set_cell(*name, cell.clone())
+    })
+}
+
+async fn create(tx: &mut Transaction, model: &str, rows: Vec<RawVals>) -> Vec<i64> {
+    tx.env()
+        .records(model)
+        .unwrap()
+        .create(tx, rows)
+        .await
+        .unwrap()
+        .ids()
+}
+
+#[track_caller]
+fn refused(outcome: Result<()>, hint: &str) {
+    let error = outcome.expect_err(hint);
+    assert!(error.message().contains(hint), "{hint}: {error:?}");
+}
+
+fn run(body: impl Future<Output = ()> + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || tokio::runtime::Runtime::new().unwrap().block_on(body))
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn operators_check_cancel_and_resume_a_campaign_themselves() {
+    run(async {
+        let world = World::new().await;
+        let (author, colleague) = (world.author, world.colleague);
+        let mut tx = world.begin(author).await;
+        let list = create(
+            &mut tx,
+            "mailing.list",
+            vec![vals(&[("name", Cell::Str("News".into()))])],
+        )
+        .await[0];
+        // One name was pasted with a line break; the list needs two chunks of the sending job.
+        let contacts = (0..45)
+            .map(|n| {
+                let name = if n == 3 { "Budi\nSantoso" } else { "Rina" };
+                vals(&[
+                    ("name", Cell::Str(name.into())),
+                    ("email", Cell::Str(format!("reader{n}@example.test").into())),
+                    ("list_id", Cell::Id(list)),
+                    ("consent", Cell::Bool(true)),
+                ])
+            })
+            .collect();
+        create(&mut tx, "mailing.contact", contacts).await;
+        let template = create(
+            &mut tx,
+            "mail.document.template",
+            vec![vals(&[
+                ("name", Cell::Str("News".into())),
+                ("code", Cell::Str("mailing.news".into())),
+                ("subject", Cell::Str("Halo {name}".into())),
+                ("body", Cell::Str("See {link}".into())),
+            ])],
+        )
+        .await[0];
+        let link = create(
+            &mut tx,
+            "link.tracker",
+            vec![vals(&[
+                ("name", Cell::Str("Offer".into())),
+                (
+                    "destination",
+                    Cell::Str("https://shop.example.test/".into()),
+                ),
+                ("active", Cell::Bool(false)),
+            ])],
+        )
+        .await[0];
+        let tomorrow = tx
+            .query(
+                "SELECT (extract(epoch FROM now()+interval '1 day')*1000000)::bigint",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let campaign = create(
+            &mut tx,
+            "mailing.mailing",
+            vec![vals(&[
+                ("name", Cell::Str("January".into())),
+                ("list_id", Cell::Id(list)),
+                ("template_id", Cell::Id(template)),
+                (
+                    "scheduled_at",
+                    Cell::DateTime(DateTime::from_micros(tomorrow)),
+                ),
+            ])],
+        )
+        .await[0];
+        tx.commit().await.unwrap();
+
+        // Every problem that would only fail later in the queue is refused at the button.
+        refused(
+            world.press(author, campaign, "action_schedule").await,
+            "cannot send email yet",
+        );
+        world.relay(Mode::Accept);
+        refused(
+            world.press(author, campaign, "action_schedule").await,
+            "active tracked link",
+        );
+        let mut tx = world.begin(author).await;
+        open(&tx, "mailing.mailing", campaign)
+            .write(&mut tx, vals(&[("tracked_link_id", Cell::Id(link))]))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        refused(
+            world.press(author, campaign, "action_schedule").await,
+            "active tracked link",
+        );
+        assert_eq!(world.shown(campaign).await, ("draft".into(), false));
+        assert_eq!(world.count(JOBS, campaign).await, 0);
+        let mut tx = world.begin(author).await;
+        open(&tx, "link.tracker", link)
+            .write(&mut tx, vals(&[("active", Cell::Bool(true))]))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        // A second click changes nothing. A colleague stops the campaign and corrects it.
+        for _ in 0..2 {
+            world
+                .press(author, campaign, "action_schedule")
+                .await
+                .unwrap();
+        }
+        assert_eq!(world.shown(campaign).await, ("scheduled".into(), false));
+        assert_eq!(world.count(JOBS, campaign).await, 1);
+        world
+            .press(colleague, campaign, "action_cancel")
+            .await
+            .unwrap();
+        assert_eq!(world.shown(campaign).await, ("draft".into(), false));
+        assert_eq!(world.count(JOBS, campaign).await, 0);
+        refused(
+            world.press(author, campaign, "action_cancel").await,
+            "Only a scheduled campaign",
+        );
+        let mut tx = world.begin(colleague).await;
+        open(&tx, "mailing.mailing", campaign)
+            .write(&mut tx, vals(&[("scheduled_at", Cell::Null)]))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        world
+            .press(author, campaign, "action_schedule")
+            .await
+            .unwrap();
+        world.work().await;
+        assert_eq!(world.shown(campaign).await, ("queued".into(), false));
+        let mut sent = world.sent();
+        assert_eq!(sent.len(), 45);
+        sent.sort_by(|a, b| a.recipient.cmp(&b.recipient));
+        sent.dedup_by(|a, b| a.recipient == b.recipient);
+        assert_eq!(sent.len(), 45);
+        assert!(
+            sent.iter()
+                .any(|email| email.recipient == "reader3@example.test"
+                    && email.subject == "Halo Budi Santoso")
+        );
+        assert!(sent.iter().all(|email| {
+            email
+                .body
+                .contains("https://erp.example.test/erp/mailing/c/")
+        }));
+        for button in ["action_schedule", "action_cancel"] {
+            assert!(world.press(author, campaign, button).await.is_err());
+        }
+        world.work().await;
+        assert!(
+            world.sent().is_empty(),
+            "nobody receives the campaign twice"
+        );
+
+        // Duplicate is the way to repeat a campaign, whatever its status.
+        let mut tx = world.begin(author).await;
+        let mut copies = Vec::new();
+        for _ in 0..3 {
+            let source = copies.last().copied().unwrap_or(campaign);
+            let copy = open(&tx, "mailing.mailing", source)
+                .copy(&mut tx, None)
+                .await
+                .unwrap();
+            assert_eq!(text(&mut tx, &copy, "state").await, "draft");
+            for (field, value) in [
+                ("scheduled_at", Cell::Null),
+                ("list_id", Cell::Id(list)),
+                ("tracked_link_id", Cell::Id(link)),
+            ] {
+                assert_eq!(copy.cell(&mut tx, field).await.unwrap(), value, "{field}");
+            }
+            copies.push(copy.ids()[0]);
+        }
+        tx.commit().await.unwrap();
+        let [stopped, resumed, _] = copies[..] else {
+            panic!("three copies")
+        };
+
+        // Stopped after the first 40 recipients: it is final, and no waiting email leaves.
+        world
+            .press(author, stopped, "action_schedule")
+            .await
+            .unwrap();
+        world.first_chunk(author, stopped).await;
+        world
+            .press(colleague, stopped, "action_cancel")
+            .await
+            .unwrap();
+        world.work().await;
+        assert!(world.sent().is_empty());
+        assert_eq!(world.count(TRACES, stopped).await, 40);
+        assert_eq!(world.shown(stopped).await, ("cancelled".into(), false));
+        for button in ["action_schedule", "action_cancel"] {
+            assert!(world.press(author, stopped, button).await.is_err());
+        }
+
+        // A job that disappeared halfway: the campaign says so, and goes on where it stopped.
+        world
+            .press(author, resumed, "action_schedule")
+            .await
+            .unwrap();
+        world.first_chunk(author, resumed).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&world.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute(
+            "DELETE FROM erp_job WHERE dedup_key='mailing:'||$1::bigint",
+            &[&resumed],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(world.shown(resumed).await, ("scheduled".into(), true));
+        world
+            .press(colleague, resumed, "action_schedule")
+            .await
+            .unwrap();
+        assert_eq!(world.shown(resumed).await, ("scheduled".into(), false));
+        world.work().await;
+        assert_eq!(world.shown(resumed).await, ("queued".into(), false));
+        let mut recipients: Vec<String> = world
+            .sent()
+            .into_iter()
+            .map(|email| email.recipient)
+            .collect();
+        assert_eq!(recipients.len(), 45);
+        recipients.sort();
+        recipients.dedup();
+        assert_eq!(recipients.len(), 45, "nobody receives the campaign twice");
+
+        let mut tx = world.begin(author).await;
+        for (model, expected) in [("mailing.mailing", "action_cancel")] {
+            let views = erp_addon_web::metadata_test_support::test_get_views(
+                &tx.env(),
+                &mut tx,
+                model,
+                ["list", "form"]
+                    .map(|kind| Value::list([Value::False, Value::str(kind)]))
+                    .into(),
+                32 * 1024 * 1024,
+            )
+            .await
+            .unwrap();
+            assert!(serde_json::to_string(&views).unwrap().contains(expected));
+        }
+        tx.rollback().await.unwrap();
+        world.db.cleanup().await.unwrap();
+    });
+}

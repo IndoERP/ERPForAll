@@ -5,7 +5,8 @@ use erp_sdk::jobs::{
     EnqueueRequest, HandlerRef, JobKey, JobKindDecl, JobKindRequirement, OnDuplicate, StepArgs,
     StepOutcome, When,
 };
-use erp_sdk::{SearchOptions, TimestampTz, serde_json::json};
+use erp_sdk::{ErrorKind, SearchOptions, TimestampTz, serde_json::json};
+use std::collections::BTreeSet;
 
 #[model(name="mailing.mailing",description="Email Campaign",inherit=[Attribution],order="id desc",
 company_access=direct(field="company_id",branch="exact",empty="deny"),check_company_auto=true)]
@@ -54,13 +55,15 @@ pub struct Mailing {
         string = "Sales team"
     )]
     pub team_id: Option<RecId>,
-    #[field(datetime)]
+    #[field(datetime, copy = false)]
     pub scheduled_at: Option<DateTime>,
-    #[field(selection,selection=[("draft","Draft"),("scheduled","Scheduled"),("queued","Queued")],required,default="draft",readonly)]
+    #[field(selection,selection=[("draft","Draft"),("scheduled","Scheduled"),("queued","Queued"),("cancelled","Cancelled")],required,default="draft",readonly)]
     pub state: Option<Arc<str>>,
-    #[field(text, readonly, groups = ".")]
+    #[field(boolean, compute = "_stalled", string = "Sending stopped")]
+    pub stalled: bool,
+    #[field(text, readonly, copy = false, groups = ".")]
     pub frozen_subject: Option<Arc<str>>,
-    #[field(text, readonly, groups = ".")]
+    #[field(text, readonly, copy = false, groups = ".")]
     pub frozen_body: Option<Arc<str>>,
     #[field(one2many, comodel = "mailing.trace", inverse_name = "mailing_id")]
     pub trace_ids: Vec<RecId>,
@@ -90,6 +93,34 @@ const BATCH: u64 = 40;
 const MANAGED: [&str; 4] = ["state", "trace_ids", "frozen_subject", "frozen_body"];
 fn managed(vals: &RawVals) -> bool {
     MANAGED.iter().any(|name| vals.contains(name))
+}
+fn job_key(campaign: i64) -> Result<JobKey> {
+    JobKey::new(&format!("mailing:{campaign}"))
+}
+
+/// Lock the campaign for one of its actions and return its present state.
+async fn locked(tx: &mut Transaction, campaign: &Records) -> Result<String> {
+    campaign.check_access(tx, Operation::Write).await?;
+    campaign.lock_for_update(tx, true).await?;
+    tx.invalidate_records(campaign, None).await?;
+    text(tx, campaign, "state").await
+}
+
+/// Without this check every delivery fails in the technical outbox, out of the operator's sight.
+async fn can_send(tx: &mut Transaction, env: &Env, campaign: &Records) -> Result<()> {
+    let company = company(env)?;
+    if campaign.cell(tx, "company_id").await? != Cell::Id(company) {
+        return Err(Error::access("Select the company that owns this campaign."));
+    }
+    tracking::origin(tx)?;
+    let relay = env.generation_attachment::<erp_addon_mail::outgoing::TransportService>()?;
+    match relay.0.prepare(tx, company).await {
+        Ok(_) => Ok(()),
+        Err(e) if e.retries_transaction() || e.kind() == ErrorKind::Database => Err(e),
+        Err(_) => Err(Error::validation(
+            "This company cannot send email yet. Ask an administrator to check its outgoing mail server, then try again.",
+        )),
+    }
 }
 
 #[methods(Mailing, addon = "mass_mailing")]
@@ -150,41 +181,109 @@ impl Mailing {
             "Create a draft campaign before scheduling.",
         ))
     }
+    /// The job ended before the campaign reached every recipient, or an administrator removed it.
+    #[compute(depends=["state"])]
+    async fn _stalled(
+        this: &RecordSet<Mailing>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Mailing>,
+    ) -> Result<()> {
+        let rows=tx.query("SELECT m.id::bigint FROM mailing_mailing m WHERE m.id=ANY($1::bigint[]) AND m.state='scheduled'
+            AND NOT EXISTS (SELECT FROM erp_job j WHERE j.kind=$2 AND j.dedup_key='mailing:'||m.id AND j.state<>'dead')",&[&this.as_records().ids(),&KIND]).await?;
+        let stalled = rows
+            .iter()
+            .map(|row| row.try_get(0).map_err(|_| invalid()))
+            .collect::<Result<BTreeSet<i64>>>()?;
+        for (index, id) in this.as_records().rec_ids().iter().enumerate() {
+            let stopped = id.as_real().is_some_and(|id| stalled.contains(&id.get()));
+            out.set(index, Mailing::STALLED, stopped)?;
+        }
+        Ok(())
+    }
+    /// Queue a draft, or continue a scheduled campaign whose job stopped. Each contact has one
+    /// delivery per campaign, so a second run reaches only those who are still missing.
     #[method]
     #[rpc(effect=write)]
     async fn action_schedule(this: &RecordSet<Mailing>, tx: &mut Transaction) -> Result<()> {
         let campaign = this.as_records().ensure_one()?;
-        campaign.check_access(tx, Operation::Write).await?;
-        campaign.lock_for_update(tx, true).await?;
-        tx.invalidate_records(campaign, None).await?;
-        if campaign.cell(tx, "state").await? != Cell::Str("draft".into()) {
-            return Ok(());
+        let state = locked(tx, campaign).await?;
+        let draft = state == "draft";
+        if !draft && state != "scheduled" {
+            return Err(Error::user(
+                "This campaign was already queued or cancelled. Duplicate it to send it again.",
+            ));
         }
-        if campaign.cell(tx, "company_id").await? != Cell::Id(company(this.env())?) {
-            return Err(Error::access("Select the company that owns this campaign."));
+        can_send(tx, this.env(), campaign).await?;
+        let id = campaign.int()?;
+        if draft {
+            let template = campaign.related(tx, "template_id").await?;
+            let subject = text(tx, &template, "subject").await?;
+            let body = text(tx, &template, "body").await?;
+            if subject.trim().is_empty()
+                || subject.chars().any(char::is_control)
+                || body.trim().is_empty()
+            {
+                return Err(Error::validation(
+                    "Enter a subject and body on the email template.",
+                ));
+            }
+            if body.contains("{link}") {
+                let link = campaign.related(tx, "tracked_link_id").await?;
+                if link.is_empty() || link.cell(tx, "active").await? != Cell::Bool(true) {
+                    return Err(Error::validation(
+                        "Select an active tracked link; the template uses {link}.",
+                    ));
+                }
+            }
+            tx.execute("UPDATE mailing_mailing SET state='scheduled',frozen_subject=$2,frozen_body=$3 WHERE id=$1",&[&id,&subject,&body]).await?;
         }
-        tracking::origin(tx)?;
-        let template = campaign.related(tx, "template_id").await?;
-        let subject = text(tx, &template, "subject").await?;
-        let body = text(tx, &template, "body").await?;
-        if subject.trim().is_empty()
-            || subject.chars().any(char::is_control)
-            || body.trim().is_empty()
-        {
-            return Err(Error::validation(
-                "Enter a subject and body on the email template.",
+        let mut req = EnqueueRequest::new(KIND)
+            .payload(&json!({"id":id}))?
+            .dedup(job_key(id)?, OnDuplicate::Keep);
+        if let Cell::DateTime(at) = campaign.cell(tx, "scheduled_at").await? {
+            req = req.at(When::At(TimestampTz::from_unix_micros(at.micros())?));
+        }
+        let job = tx.enqueue(this.env(), req).await?;
+        if draft && !job.is_new() {
+            return Err(Error::user(
+                "The cancelled send is still stopping. Queue the campaign again in a moment.",
+            ));
+        }
+        tx.invalidate_records(campaign, None).await
+    }
+    /// Stop the send. A campaign that reached nobody returns to draft for correction. Deliveries
+    /// that still wait in the outbox are refused by the preflight of a cancelled campaign.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_cancel(this: &RecordSet<Mailing>, tx: &mut Transaction) -> Result<()> {
+        let campaign = this.as_records().ensure_one()?;
+        if locked(tx, campaign).await? != "scheduled" {
+            return Err(Error::user(
+                "Only a scheduled campaign can be cancelled. Reload the page to see its present status.",
             ));
         }
         let id = campaign.int()?;
-        let when = campaign.cell(tx, "scheduled_at").await?;
-        let mut req = EnqueueRequest::new(KIND)
-            .payload(&json!({"id":id}))?
-            .dedup(JobKey::new(&format!("mailing:{id}"))?, OnDuplicate::Keep);
-        if let Cell::DateTime(at) = when {
-            req = req.at(When::At(TimestampTz::from_unix_micros(at.micros())?));
+        let key = job_key(id)?;
+        // The colleague who queued it may have left, so the job of any user is cancelled.
+        if tx
+            .job_cancel_by_key(&this.env().sudo(true), KIND, &key)
+            .await?
+            == 0
+            && !tx
+                .query(
+                    "SELECT FROM erp_job WHERE kind=$1 AND dedup_key=$2 AND state<>'dead'",
+                    &[&KIND, &key.as_str()],
+                )
+                .await?
+                .is_empty()
+        {
+            return Err(Error::new(
+                ErrorKind::Concurrency,
+                "could not serialize access: the campaign job is held by a claim in flight",
+            )
+            .with_sqlstate(Some("40001".to_owned())));
         }
-        tx.execute("UPDATE mailing_mailing SET state='scheduled',frozen_subject=$2,frozen_body=$3 WHERE id=$1",&[&id,&subject,&body]).await?;
-        tx.enqueue(this.env(), req).await?;
+        tx.execute("UPDATE mailing_mailing SET state=CASE WHEN EXISTS (SELECT FROM mailing_trace WHERE mailing_id=$1) THEN 'cancelled' ELSE 'draft' END WHERE id=$1",&[&id]).await?;
         tx.invalidate_records(campaign, None).await
     }
     #[method]
@@ -238,12 +337,9 @@ impl Mailing {
             else {
                 continue;
             };
-            let title = subject.replace("{name}", &name);
-            if title.chars().any(char::is_control) {
-                return Err(Error::validation(
-                    "The rendered email subject contains a control character.",
-                ));
-            }
+            // One contact's name must not stop the others: a subject is one line of 998 bytes.
+            let mut title = subject.replace("{name}", &name.replace(char::is_control, " "));
+            title.truncate(title.floor_char_boundary(998));
             let content = body
                 .split("{name}")
                 .map(|part| part.replace("{link}", trace.click.as_deref().unwrap_or("")))

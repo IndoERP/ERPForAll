@@ -5,8 +5,14 @@ Install Email Marketing and configure the company's outbound SMTP relay and the 
 ## Prepare and send a campaign
 
 1. Create a mailing list in the sender's company. Add contacts who have consented to receive the mailing, or enable **Accept website subscriptions** to collect opt-ins. An address can subscribe to multiple lists. **Blocked Addresses** suppresses that address across the entire company.
-2. In **Templates**, give the template a unique code beginning with `mailing.`. Use `{name}` for the recipient name. Add `{link}` where the campaign's tracked link should appear. Enter the destination once in **Link Tracker**. A short URL resolves to the saved HTTP or HTTPS address. The destination's UTM labels take precedence over the campaign's labels.
-3. In **Campaigns**, select the list, template and optional audience tag. A tag matches contacts on that list exactly. Set the date and time to send later, or leave it empty to queue the campaign immediately. **Queue Campaign** freezes the template and the audience criteria. The job checks consent and the company blacklist while selecting recipients and again before reserving each delivery for SMTP. Once the relay has accepted a message it cannot be recalled.
+2. In **Templates**, give the template a unique code beginning with `mailing.`. Use `{name}` for the recipient name. Add `{link}` where the campaign's tracked link should appear. Enter the destination once in **Link Tracker**. A short URL resolves to the saved HTTP or HTTPS address. Parameters that other services append to a short URL are ignored. The destination's UTM labels take precedence over the campaign's labels.
+3. In **Campaigns**, select the list, template and optional audience tag. A tag matches contacts on that list exactly. A template with `{link}` needs an active tracked link. Set the date and time to send later, or leave it empty to queue the campaign immediately. **Queue Campaign** freezes the template and the audience criteria. The campaign stays in draft while the company has no working mail relay. The job checks consent and the company blacklist while selecting recipients and again before reserving each delivery for SMTP. Once the relay has accepted a message it cannot be recalled.
+
+## Stop, correct or repeat a campaign
+
+- **Cancel Campaign** stops a scheduled campaign, also one that a colleague queued. It returns to draft if no recipient was queued yet, so you can correct it and queue it again. Otherwise it ends as **Cancelled** and emails that still wait are not sent.
+- **Sending stopped** means that the job ended before it reached every recipient. Select **Resume Sending** to continue with the remaining recipients. Nobody receives a campaign twice.
+- **Duplicate** creates a new draft with the same list, template and link, without the date. A queued or cancelled campaign cannot be queued again.
 
 ## Compare campaigns by day
 

@@ -17,7 +17,9 @@ erp-addon-analytic = { workspace = true }
 erp-addon-barcodes = { workspace = true }
 erp-addon-barcodes_gs1_nomenclature = { workspace = true }
 erp-addon-base = { workspace = true }
+erp-addon-link-tracker = { workspace = true }
 erp-addon-mail = { workspace = true }
+erp-addon-mass-mailing = { workspace = true }
 erp-addon-product = { workspace = true }
 erp-addon-product-mail = { workspace = true }
 erp-addon-purchase = { workspace = true }

@@ -169,12 +169,13 @@ async fn preflight(
     // A consent withdrawal touching this contact races the reservation as a row lock/serialization retry.
     let rows=tx.query("SELECT t.open_code::text FROM mailing_trace t JOIN mailing_mailing m ON m.id=t.mailing_id
             JOIN mailing_contact c ON c.id=t.contact_id AND c.list_id=m.list_id WHERE t.id=$1 AND c.email=$2 AND m.company_id=$3
+            AND m.state<>'cancelled'
             AND c.consent AND (c.subscribed_at IS NULL OR c.subscribed_at<=t.create_date)
             AND NOT EXISTS (SELECT 1 FROM mailing_blacklist b WHERE b.company_id=m.company_id AND b.email=c.email)
             FOR SHARE OF c",&[&trace,&recipient,&company]).await?;
     let open = rows
         .first()
-        .ok_or_else(|| Error::access("Consent was withdrawn or the email address is blocked."))?
+        .ok_or_else(|| Error::access("The campaign was cancelled, consent was withdrawn or the email address is blocked."))?
         .try_get::<_, String>(0)
         .map_err(|_| invalid())?;
     Ok(open)
