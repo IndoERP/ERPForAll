@@ -129,6 +129,10 @@ pub struct Run {
         string = "Only these employees"
     )]
     pub employee_ids: Vec<RecId>,
+    /// Says only that a queued calculation was refused. The reason can hold pay, and this column
+    /// is readable in the database of a sealed payroll.
+    #[field(datetime, copy = false, readonly, string = "Queued calculation failed")]
+    pub compute_failed_at: Option<DateTime>,
     #[field(selection, selection = [("draft","Draft"),("computed","Computed"),("approved","Approved")], required, default = "draft")]
     pub state: Option<Arc<str>>,
     #[field(one2many, comodel = "hr.payslip.input", inverse_name = "run_id")]

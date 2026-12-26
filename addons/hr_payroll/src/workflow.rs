@@ -97,6 +97,8 @@ async fn transition(tx: &mut Transaction, run: &Records, target: &str) -> Result
     let mut vals = RawVals::new().set_cell("state", Cell::Str(target.into()));
     if target == "approved" {
         vals = vals.set_cell("approved_by", Cell::Id(run.env().uid()));
+    } else if target == "computed" {
+        vals = vals.set_cell("compute_failed_at", Cell::Null);
     }
     tx.extension::<Workflow>().0 = true;
     let result = run
