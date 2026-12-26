@@ -642,6 +642,11 @@ async fn restore(
         vals.insert("date_approve".into(), Cell::DateTime(date));
     }
     order.write_base(tx, vals).await?;
+    if model == "purchase.order" && source_state == "purchase" {
+        order
+            .call::<_, ()>(tx, "_record_restored_commitment", ())
+            .await?;
+    }
     let receipt = env
         .sudo(true)
         .records("trade.history.receipt")?
