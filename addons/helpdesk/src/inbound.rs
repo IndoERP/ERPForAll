@@ -2,7 +2,7 @@
 //! Durable receipts for IMAP deliveries and customer notifications through the company mail queue.
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::Value as Json;
-use erp_sdk::{Context, Operation, RawVals, Records, UserId};
+use erp_sdk::{Context, ErrorKind, Operation, RawVals, Records, UserId};
 
 mod delivery;
 mod review;

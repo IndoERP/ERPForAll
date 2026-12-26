@@ -201,6 +201,26 @@ impl Team {
         Ok(())
     }
 
+    #[constrains("active")]
+    async fn _check_mailbox(this: &RecordSet<Team>, tx: &mut Transaction) -> Result<()> {
+        for team in this.as_records().iter() {
+            if team.cell(tx, "active").await? == Cell::Bool(true) {
+                continue;
+            }
+            let domain =
+                Domain::field("team_id")?.eq(one(&team)?) & Domain::field("active")?.eq(true);
+            let mailboxes = team.env().records("helpdesk.mailbox")?;
+            // A team has at most one mailbox.
+            if let Some(mailbox) = mailboxes.search(tx, &domain).await?.iter().next() {
+                return Err(Error::validation(format!(
+                    "Mail to {} still opens tickets for this team. Turn off that mailbox before you archive the team.",
+                    string(tx, &mailbox, "name").await?
+                )));
+            }
+        }
+        Ok(())
+    }
+
     #[method(override)]
     async fn write(
         this: &RecordSet<Team>,
