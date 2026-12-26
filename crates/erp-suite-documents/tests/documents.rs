@@ -620,6 +620,47 @@ async fn merged_files(office: &Office) {
     tx.rollback().await.unwrap();
 }
 
+/// The deadline of a request ends with the day of its company, wherever the database runs.
+async fn request_deadline(office: &Office) {
+    let late = staged(&office.orm, office.alice, "offer.txt", b"offer").await;
+    let mut tx = office.begin(office.alice).await;
+    let hour = "SELECT extract(hour FROM now() AT TIME ZONE 'UTC')::int8 + $1";
+    // One of these two companies is always on another day than UTC. In the first the deadline was
+    // yesterday, in the second it is today.
+    let (zone, days, open) = if count(&mut tx, hour, 0).await >= 10 {
+        ("Pacific/Kiritimati", 1, false)
+    } else {
+        ("Pacific/Pago_Pago", 0, true)
+    };
+    let request = named("Offer").set_cell("folder_id", Cell::Id(office.team));
+    let request = make(&mut tx, "documents.request", request).await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "UPDATE res_company SET tz=$2 WHERE id=$1",
+        &[&office.company, &zone],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE documents_request SET deadline=(now() AT TIME ZONE $2::text)::date - $3::int
+         WHERE id=$1",
+        &[&request, &zone, &days],
+    )
+    .await
+    .unwrap();
+    let submitted = browse(&tx, "documents.request", request)
+        .call::<_, Value>(&mut tx, "erp_submit", ("offer.txt".to_owned(), late))
+        .await;
+    match submitted {
+        Ok(_) => assert!(open, "{zone}: the deadline was yesterday"),
+        Err(error) => assert!(
+            !open && error.to_string().contains("deadline has passed"),
+            "{zone}: {error}"
+        ),
+    }
+    tx.rollback().await.unwrap();
+}
+
 /// Upgrade a database that holds what version 1.0 could store.
 async fn upgrade() {
     let snapshot = tempfile::tempdir().unwrap();
@@ -1267,4 +1308,5 @@ async fn scenario() {
     deleted_document(&office).await;
     revoked_links(&office).await;
     merged_files(&office).await;
+    request_deadline(&office).await;
 }

@@ -270,10 +270,16 @@ pub(crate) async fn request_target(tx: &mut Transaction, records: &Records) -> R
 }
 
 async fn check_deadline(tx: &mut Transaction, id: i64) -> Result<()> {
-    let rows = tx.query(
-        "SELECT id FROM documents_request WHERE id=$1 AND (deadline IS NULL OR deadline >= CURRENT_DATE)",
-        &[&id],
-    ).await?;
+    // The day ends in the time zone of the company, not in that of the database.
+    let rows = tx
+        .query(
+            "SELECT r.id FROM documents_request r JOIN documents_folder f ON f.id=r.folder_id
+                 JOIN res_company c ON c.id=f.company_id
+             WHERE r.id=$1 AND (r.deadline IS NULL OR r.deadline >=
+                 (transaction_timestamp() AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date)",
+            &[&id],
+        )
+        .await?;
     if rows.is_empty() {
         return Err(Error::validation("The file request deadline has passed."));
     }
