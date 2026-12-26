@@ -835,6 +835,203 @@ fn a_new_vendor_brings_its_taxes_discount_and_arrival() {
         assert_eq!(priced(tx, &found[0]).await, p("2.5", "0", "10"));
         assert_eq!(arrival(tx, &found[0]).await, start);
 
+        // a price typed in the same save is net, whether the price or the vendor came first
+        let (po, found) = draft(tx, &w, vec![bolts(), bolts(), bolts()]).await;
+        let edited = vec![(&found[0], "price_unit", number("7"))];
+        let shown = preview_edited(tx, &po, "partner_id", Value::Int(abroad), edited).await;
+        assert_eq!(shown[&found[0].ids()[0]]["price_subtotal"], number("28"));
+        assert_eq!(shown[&found[1].ids()[0]]["price_unit"], number("20"));
+        let header = vec![("partner_id", Value::Int(abroad))];
+        let mut values = form_line(tx, &po, &found[1], header).await;
+        values.extend(
+            shown[&found[1].ids()[0]]
+                .iter()
+                .filter(|(field, _)| {
+                    ["price_unit", "technical_price_unit", "discount"].contains(&field.as_str())
+                })
+                .map(|(field, value)| (field.clone(), value.clone())),
+        );
+        let sent = typed(tx, &found[1], values, vec![("price_unit", number("7"))]).await;
+        assert_eq!(sent["discount"], number("0"));
+        let first = BTreeMap::from([("price_unit".to_owned(), number("7"))]);
+        let mut third = first.clone();
+        third.insert("discount".into(), number("5"));
+        let lines = [
+            update(&found[0], &first),
+            update(&found[1], &sent),
+            update(&found[2], &third),
+        ];
+        write(tx, &po, vendor(abroad).set_commands("order_line", lines))
+            .await
+            .unwrap();
+        for (line, price) in
+            found
+                .iter()
+                .zip([p("7", "0", "28"), p("7", "0", "28"), p("7", "5", "26.6")])
+        {
+            assert_eq!(priced(tx, line).await, price);
+            assert_eq!(cell(tx, line, "selected_seller_id").await, Cell::Null);
+        }
+    });
+}
+
+#[test]
+fn a_new_deadline_takes_the_discount_of_its_price_list() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let washer = made(
+            &mut tx,
+            w.main,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Washer"))
+                .set_cell("uom_id", Cell::Id(w.k.unit)),
+        )
+        .await;
+        let now = DateTime::now();
+        let later = |days: i64| DateTime::from_micros(now.micros() + days * DAY);
+        // 100 less 10 % for five days, 100 net after that
+        let list = |discount: &str, bound: &'static str, day: i64| {
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(w.k.vendor))
+                .set_cell("product_id", Cell::Id(washer))
+                .set_cell("price", decimal("100"))
+                .set_cell("discount", decimal(discount))
+                .set_cell(bound, Cell::Date(later(day).date()))
+        };
+        for row in [list("10", "date_end", 5), list("0", "date_start", 6)] {
+            made(&mut tx, w.main, "product.supplierinfo", row).await;
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = w.orm.begin(w.buyer).await.unwrap();
+        let tx = &mut tx;
+        let (po, found) = draft(tx, &w, vec![line_vals(washer), line_vals(washer)]).await;
+        for line in &found {
+            assert_eq!(priced(tx, line).await, p("100", "10", "90"));
+        }
+        // a new RFQ, its line as the form sends it: without the vendor price row
+        let mut line = form_line(tx, &po, &found[0], Vec::new()).await;
+        line.shift_remove("order_id");
+        let new = Value::list([
+            Value::Int(0),
+            Value::str("line_1"),
+            Value::Map(Arc::new(line)),
+        ]);
+        let mut values = ValueMap::from([
+            ("order_line".into(), Value::list([new])),
+            ("date_order".into(), Value::DateTime(later(10))),
+        ]);
+        for field in ["partner_id", "company_id", "currency_id"] {
+            values.insert(field.into(), Value::from_cell(&cell(tx, &po, field).await));
+        }
+        let model = orders(tx, &[w.main]);
+        let shown = order_form(tx, &model, values, "date_order").await;
+        let [(key, line)] = &shown[..] else {
+            panic!("the form shows {shown:?}")
+        };
+        assert_eq!(*key, Value::str("line_1"));
+        assert_eq!(line["discount"], number("0"));
+        assert_eq!(line["price_subtotal"], number("100"));
+
+        // a price typed with another deadline keeps the discount of the same list, not of another
+        let given = BTreeMap::from([("price_unit".to_owned(), number("95"))]);
+        for (line, days, price) in [
+            (&found[0], 1, p("95", "10", "85.5")),
+            (&found[1], 10, p("95", "0", "95")),
+        ] {
+            let deadline = Value::DateTime(later(days));
+            let edited = vec![(line, "price_unit", number("95"))];
+            let shown = preview_edited(tx, &po, "date_order", deadline, edited).await;
+            assert_eq!(
+                shown[&line.ids()[0]]["price_subtotal"],
+                Value::Decimal(price[2])
+            );
+            write(
+                tx,
+                &po,
+                RawVals::new()
+                    .set_cell("date_order", Cell::DateTime(later(days)))
+                    .set_commands("order_line", [update(line, &given)]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(priced(tx, line).await, price);
+        }
+        // a price and discount saved before are the user's
+        assert_eq!(priced(tx, &found[0]).await, p("95", "10", "85.5"));
+    });
+}
+
+#[test]
+fn a_price_that_nothing_proposes_again_stays() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let eur = foreign(&mut tx, w.main, "EUR", "2").await;
+        let mut bare = Vec::new();
+        // neither a vendor price nor a cost
+        for name in ["Gasket", "Seal"] {
+            let vals = RawVals::new()
+                .set_cell("name", text(name))
+                .set_cell("uom_id", Cell::Id(w.k.unit))
+                .set_commands(
+                    "uom_ids",
+                    [Command::link(RecId::from_real(w.k.dozen).unwrap())],
+                );
+            bare.push(made(&mut tx, w.main, "product.product", vals).await);
+        }
+        let other = made(
+            &mut tx,
+            w.main,
+            "res.partner",
+            RawVals::new().set_cell("name", text("Other vendor")),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = w.orm.begin(w.buyer).await.unwrap();
+        let tx = &mut tx;
+        // as an import gives it
+        let imported = line_vals(bare[0])
+            .set_cell("price_unit", decimal("10"))
+            .set_cell("discount", decimal("5"));
+        let (po, found) = draft(tx, &w, vec![imported]).await;
+        let line = &found[0];
+        write(tx, line, quantity("4")).await.unwrap();
+        assert_eq!(priced(tx, line).await, p("10", "5", "38"));
+        edit(tx, &po, line, vec![("product_qty", number("6"))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, line).await, p("10", "5", "57"));
+        edit(tx, &po, line, vec![("uom_id", Value::Int(w.k.dozen))])
+            .await
+            .unwrap();
+        assert_eq!(priced(tx, line).await, p("10", "5", "57"));
+        let Cell::DateTime(deadline) = cell(tx, &po, "date_order").await else {
+            panic!("no deadline")
+        };
+        let later = DateTime::from_micros(deadline.micros() + 10 * DAY);
+        for (field, value, price) in [
+            ("date_order", Cell::DateTime(later), p("10", "5", "57")),
+            ("currency_id", Cell::Id(eur), p("10", "5", "57")),
+            // the discount was the former vendor's
+            ("partner_id", Cell::Id(other), p("10", "0", "60")),
+        ] {
+            let shown = preview(tx, &po, field, Value::from_cell(&value)).await;
+            let shown = shown.get(&line.ids()[0]);
+            assert!(shown.is_none_or(|line| !line.contains_key("price_unit")));
+            write(tx, &po, RawVals::new().set_cell(field, value))
+                .await
+                .unwrap();
+            assert_eq!(priced(tx, line).await, price, "{field}");
+        }
+        // the price of another product is none
+        write(tx, line, line_vals(bare[1])).await.unwrap();
+        assert_eq!(priced(tx, line).await, p("0", "0", "0"));
     });
 }
 
