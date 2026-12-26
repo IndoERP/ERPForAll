@@ -82,6 +82,7 @@ function ensureRestaurantTranslations(): void {
   if (restI18nRegistered) return;
   restI18nRegistered = true;
   registerTranslations("id", {
+    "Ask a Retail Manager to add a Preparation Station for this register.": "Minta Manajer Ritel menambahkan Stasiun Persiapan untuk kasir ini.",
     "No receipt printer is configured.": "Printer struk belum diatur.",
     "Check the printer before reprinting.": "Periksa printer sebelum mencetak ulang.",
     "Print job sent. Check the paper.": "Perintah cetak dikirim. Periksa hasil cetak.",
@@ -432,7 +433,7 @@ export async function restaurantTerminal(
     const previous = env.restored && typeof env.restored === "object" ? env.restored as Record<string, unknown> : {};
     const remembered = readOptionalParamId(previous, "configId");
     const request = explicit ?? remembered;
-    // Takeaway registers can operate without any floor or kitchen station.
+    // Takeaway registers can operate without a floor. Every dish needs a station.
     availableRegisters = await posApi.listRegisters(companyId);
     register = (request ? availableRegisters.find(r => r.id === request)
       : availableRegisters.length === 1 ? availableRegisters[0] : null) ?? null;
@@ -1135,7 +1136,11 @@ export async function restaurantTerminal(
     }
 
     const addDish = (productId: number, qtyStr = itemQtyInput) => {
-      if (!selectedStationId || currentCheck?.state !== "open") return;
+      if (currentCheck?.state !== "open") return;
+      if (!selectedStationId) {
+        setError(new Error(t("Ask a Retail Manager to add a Preparation Station for this register.")));
+        return;
+      }
       const parsed = parseUserDecimal(qtyStr, locale);
       if (!parsed || !parsed.isPositive()) {
         setError(new Error("Enter a positive quantity."));

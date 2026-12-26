@@ -489,6 +489,17 @@ const bar: [number, string] = [2, "Bar Minuman"];
 const rice: [number, string] = [47, "Nasi Goreng"];
 const noodles: [number, string] = [48, "Mie Goreng"];
 
+test("A takeaway register without a station explains how to enable ordering", async () => {
+  const room = await diningRoom({ "pos.restaurant.station/search_read": () => [] });
+  room.check(43, "Takeaway #1", null);
+  await room.start();
+  await room.press("Takeaway #1");
+  await room.press("Add Item");
+  expect(room.host.textContent).toContain("Ask a Retail Manager to add a Preparation Station for this register.");
+  expect(room.calls.some(call => call.path.endsWith("add_item_v1"))).toBe(false);
+  room.handle!.dispose();
+});
+
 test("The kitchen sees the table and the remaining portions of every ticket, hears the first order and prints copies", async () => {
   const room = await diningRoom();
   room.check(40, "Meja 01", [10, "Meja 01"]);
