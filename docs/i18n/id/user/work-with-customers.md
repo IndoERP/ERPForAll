@@ -8,7 +8,7 @@ kind: "task"
 module: "sale"
 version: "next"
 lang: "id"
-source_hash: "8470200c76974f1a64b088d4c0e5813030bcaacd37747dbbb025edff3a4cb5c4"
+source_hash: "7a57267034cca907fafbc4028466a2bdb8c9830cf364defc49b0b98c94fc4a96"
 models: []
 rpc: []
 spec_ids: []
@@ -25,7 +25,7 @@ Aplikasi **Sales** mengelola seluruh siklus **Order-to-Cash**: menyusun penawara
 * **Sales User (Own Documents / All Documents)**: Menyiapkan penawaran, menyunting baris draf, dan mengonfirmasi pesanan penjualan.
 * **Sales Administrator**: Mengatur Pengaturan Penjualan, Template Penawaran, Daftar Harga, Diskon & Loyalitas, Tim Penjualan, serta mengunci/membuka pesanan terkonfirmasi.
 * **Inventory User**: Memvalidasi Pengiriman Keluar (Delivery Order) dan penerimaan retur pelanggan.
-* **Accounting User dengan akses Sales**: Menjalankan wizard **Create Invoice** dari Pesanan Penjualan, memposting Faktur Pelanggan, mencatat pembayaran, dan menerbitkan Nota Kredit.
+* **Accounting User** dapat membuka pesanan terkonfirmasi melalui **Accounting → Customers → Sales Orders**, membuat faktur dan menagih uang muka, memposting faktur pelanggan, mencatat pembayaran, serta menerbitkan nota kredit. Untuk mengubah ketentuan penjualan atau melihat rincian harga pokok yang dibatasi, pengguna memerlukan izin Sales yang sesuai.
 
 <a id="create-quote"></a>
 ## Membuat Penawaran dengan Daftar Harga, Template, dan Produk Opsional
@@ -73,6 +73,13 @@ Aplikasi **Sales** mengelola seluruh siklus **Order-to-Cash**: menyusun penawara
 
 <a id="invoicing-and-credit-notes"></a>
 ## Penagihan Faktur (Reguler vs. Uang Muka) dan Nota Kredit
+
+Untuk menagih beberapa pesanan sekaligus, pilih pesanan terkonfirmasi pada daftar, lalu klik **Actions → Create Combined Invoice**.
+Perusahaan, pelanggan, alamat faktur, mata uang, syarat pembayaran, dan tenaga penjual harus sama pada semua pesanan.
+Setiap pesanan harus memiliki baris yang dapat ditagih. Proses nota kredit dan pesanan yang masih memiliki saldo uang muka secara terpisah.
+Draf faktur memuat satu bagian untuk setiap pesanan. Jika ada pesanan yang tidak memenuhi syarat, semua pesanan yang dipilih tetap seperti semula.
+
+Untuk menagih satu pesanan, ikuti langkah berikut.
 
 1. Buka Pesanan Penjualan terkonfirmasi lalu klik **Create Invoice** (membutuhkan hak akses Accounting).
 2. Pada wizard **Create Invoice**, pilih metode penagihan (dengan mengklik lingkaran radio maupun labelnya):
