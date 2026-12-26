@@ -341,6 +341,27 @@ async fn rejoin(tx: &mut Transaction, employee: &Records, mut vals: RawVals) -> 
 
 #[methods(Applicant, addon = "hr_recruitment")]
 impl Applicant {
+    /// The position decides the company and proposes its recruiter.
+    #[onchange("job_id")]
+    async fn _onchange_job_id(
+        this: &RecordSet<Applicant>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let row = this.as_records();
+        let job = row.related(tx, "job_id").await?;
+        if !job.is_empty() {
+            let mut vals = RawVals::new();
+            for field in ["company_id", "recruiter_id"] {
+                let value = job.cell(tx, field).await?;
+                if value != Cell::Null {
+                    vals.insert(field.into(), value);
+                }
+            }
+            row.write_base(tx, vals).await?;
+        }
+        Ok(OnchangeResult::none())
+    }
+
     #[constrains("interviewer_id")]
     async fn _check_interviewer(this: &RecordSet<Applicant>, tx: &mut Transaction) -> Result<()> {
         for row in this.as_records().iter() {
