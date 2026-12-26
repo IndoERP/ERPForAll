@@ -558,7 +558,7 @@ pub async fn withdraw(tx: &mut Transaction, source: &Records) -> Result<()> {
 }
 
 // At most 16 stages. Find an assignment without imposing an arbitrary order on groups.
-fn independent_reviewers(groups: &[&[i64]]) -> bool {
+pub(crate) fn independent_reviewers(groups: &[&[i64]]) -> bool {
     use std::collections::{BTreeMap, BTreeSet};
     fn assign(
         stage: usize,
