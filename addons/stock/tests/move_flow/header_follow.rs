@@ -220,7 +220,7 @@ async fn a_receipt_arrives_at_its_new_destination_and_keeps_bins_inside_it() {
 async fn a_new_destination_asks_its_own_putaway_rule_for_a_bin() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
-    enable_locations(&mut tx).await;
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
     let hall = location(&mut tx, "Hall B", "internal").await;
     let bin = create(
         &mut tx,

@@ -77,7 +77,7 @@ async fn consigned_receipt_uses_its_owner_only_for_unassigned_details() {
 async fn automatic_putaway_uses_the_final_rule_and_keeps_the_manual_destination() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
-    enable_locations(&mut tx).await;
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
     let mut bins = Vec::new();
     for label in ["Original shelf", "Replacement shelf"] {
         bins.push(
@@ -190,7 +190,7 @@ async fn ruled_bin(f: &Fixture, tx: &mut Transaction, parent: i64) -> i64 {
 async fn a_second_reservation_grows_the_line_in_its_bin() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
-    enable_locations(&mut tx).await;
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
     let showroom = location(&mut tx, "Showroom", "internal").await;
     let bin = ruled_bin(&f, &mut tx, showroom).await;
     f.stock(&mut tx, f.p, "4").await;
@@ -246,7 +246,7 @@ async fn a_second_reservation_grows_the_line_in_its_bin() {
 async fn more_goods_than_one_bin_holds_are_planned_first_and_split_at_the_door() {
     let f = fixture().await;
     let mut tx = f.h.begin().await.unwrap();
-    enable_locations(&mut tx).await;
+    feature_groups::enable(&mut tx, "group_stock_multi_locations").await;
     let category = create(
         &mut tx,
         "stock.storage.category",
