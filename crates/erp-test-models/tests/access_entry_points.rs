@@ -1358,6 +1358,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Creates the transition's service-level cycle from the locked and authorized ticket; direct cycle writes remain protected.",
     ),
     (
+        "helpdesk/workflow.rs::write",
+        1,
+        "After the caller's checked write on this ticket, which may have moved it to a team whose tickets they do not read, assigns it within its team and records its public status.",
+    ),
+    (
         "hr_expense/accounting.rs::publish_actuals",
         1,
         "After Finance posts or reverses the locked claim, links only its own generated expense ledger items to that claim and department with defaults stripped.",
