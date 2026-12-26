@@ -670,14 +670,22 @@ test("a refund whose answer was lost is sent again as the same request and count
     await shift.flush();
     expect(shift.closeCalled).toBe(false);
 
+    // A server that is too busy to look did not decide anything, so the request stays.
+    answers.push(() => Response.json({ message: "Too many requests." }, { status: 429 }));
+    await press(shift, "Returns");
+    await press(shift, "Send Refund Again");
+    expect(sent).toHaveLength(2);
+    expect(await shift.storage.getMeta(partition, "refund")).not.toBeNull();
+
     // The saved answer has expired meanwhile: a new request key, the same receipt key.
     answers.push(() => Response.json({ name: "erp.idempotency_result_expired", message: "expired" }, { status: 409 }), refunded);
     await press(shift, "Returns");
     await press(shift, "Send Refund Again");
     expect(sent).toHaveLength(3);
     expect(sent[1]).toEqual(sent[0]);
-    expect(sent[2]!.payload).toBe(sent[0]!.payload);
-    expect(sent[2]!.key).not.toBe(sent[0]!.key);
+    expect(sent[2]).toEqual(sent[0]);
+    expect(sent[3]!.payload).toBe(sent[0]!.payload);
+    expect(sent[3]!.key).not.toBe(sent[0]!.key);
     expect(JSON.parse(sent[0]!.payload).lines).toEqual([{ line_id: 11, qty: "1" }]);
     expect(shift.host.querySelector(".pos-receipt-paper")).not.toBeNull();
     expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
@@ -689,7 +697,7 @@ test("a refund whose answer was lost is sent again as the same request and count
     await press(shift, "Process Refund");
     expect(await shift.storage.getMeta(partition, "refund")).toBeNull();
     expect(shift.findBtn("Process Refund").disabled).toBe(false);
-    expect(JSON.parse(sent[3]!.payload).key).not.toBe(JSON.parse(sent[0]!.payload).key);
+    expect(JSON.parse(sent[4]!.payload).key).not.toBe(JSON.parse(sent[0]!.payload).key);
   } finally {
     shift.handle.dispose();
   }

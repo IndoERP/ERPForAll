@@ -121,7 +121,8 @@ interface RefundIntent {
 
 /** The server answered and changed nothing, so the request may be forgotten. */
 function isRefusal(err: unknown): boolean {
-  return err instanceof ClientError && err.status >= 400 && err.status !== 409 &&
+  // 409 is not final. 429 stops the request before the server looks for an earlier result.
+  return err instanceof ClientError && err.status >= 400 && err.status !== 409 && err.status !== 429 &&
     (err.kind === "validation" || err.kind === "permission");
 }
 
