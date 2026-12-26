@@ -3542,6 +3542,7 @@ dependencies = [
  "erp-addon-stock_account",
  "erp-addon-stock_barcode",
  "erp-addon-stock_landed_costs",
+ "erp-addon-stock_sms",
  "erp-addon-uom",
  "erp-addon-valuation",
  "erp-addon-web",

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use erp_sdk::AddonDescriptor;
-pub fn linked() -> erp_sdk::prelude::Result<[&'static AddonDescriptor; 32]> {
+pub fn linked() -> erp_sdk::prelude::Result<[&'static AddonDescriptor; 33]> {
     erp_manufacturing_report_provider::verify_registration()?;
     Ok([
         &erp_addon_account::ADDON,
@@ -30,6 +30,7 @@ pub fn linked() -> erp_sdk::prelude::Result<[&'static AddonDescriptor; 32]> {
         &erp_addon_stock_account::ADDON,
         &erp_addon_stock_barcode::ADDON,
         &erp_addon_stock_landed_costs::ADDON,
+        &erp_addon_stock_sms::ADDON,
         &erp_addon_uom::ADDON,
         &erp_addon_valuation::ADDON,
         &erp_addon_web::ADDON,

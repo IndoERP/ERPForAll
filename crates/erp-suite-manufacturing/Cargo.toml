@@ -34,6 +34,7 @@ erp-addon-stock.workspace = true
 erp-addon-stock_account.workspace = true
 erp-addon-stock_barcode.workspace = true
 erp-addon-stock_landed_costs.workspace = true
+erp-addon-stock_sms.workspace = true
 erp-addon-uom.workspace = true
 erp-addon-valuation.workspace = true
 erp-addon-web = { workspace = true, features = ["test-support"] }
