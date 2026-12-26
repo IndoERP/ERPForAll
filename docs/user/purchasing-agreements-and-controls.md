@@ -26,7 +26,7 @@ Open **Purchase → Configuration → Settings** (requires Purchase Administrato
 * **Order Approval**: Require a manager's second approval (**Approve Order**) whenever a Purchase Order exceeds a configured monetary threshold (for example, `$5,000`).
 * **Lock Confirmed Orders**: Automatically lock confirmed POs against post-confirmation edits, or leave confirmed orders editable when buyers need flexibility.
 * **Three-Way Bill Matching**: Cross-check **Ordered**, **Received**, and **Billed** quantities on Vendor Bills so Accounts Payable sees at a glance whether a bill is **Matched** or requires exception review before payment.
-* **Days to Purchase**: Lead time buffer used by automated inventory replenishment to schedule RFQs ahead of stockouts.
+* **Days to Purchase**: Extra days added to the vendor's delivery lead time when a line's expected arrival is proposed.
 
 ![Purchase Settings centralizes approval thresholds, order locking, 3-way bill matching, and procurement lead times.](../assets/user-manual/purchasing/purchase-settings.webp)
 
@@ -38,7 +38,7 @@ Open **Purchase → Configuration → Settings** (requires Purchase Administrato
    * **Vendor** and **Product** (plus optional vendor product name/code).
    * **Minimum Quantity**: Volume tier threshold (for example, `1` unit vs. `50` units bulk pricing).
    * **Unit Price**, **Currency**, **Delivery Lead Time (days)**, and optional **Validity** dates.
-3. Whenever a buyer selects that product on a new RFQ—or when Inventory Replenishment auto-generates an RFQ—ERPForAll selects the best matching vendor and unit price automatically.
+3. Whenever a buyer selects that product on a new RFQ—or when a reordering rule in Inventory drafts one—ERPForAll selects the best matching vendor and unit price automatically.
 
 ![Vendor Pricelists store volume tiers, currencies, negotiated unit prices, and supplier delivery lead times.](../assets/user-manual/purchasing/vendor-pricelists.webp)
 

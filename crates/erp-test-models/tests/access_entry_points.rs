@@ -2453,6 +2453,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "Moves the internal stage transfers behind the open receipts of purchase lines whose expected arrival the caller changed. The receipts are written first with the caller's rights; the stages are the open moves linked to them within the same warehouse operation. Only `scheduled_date` and `date` are written and nothing is returned.",
     ),
     (
+        "purchase_stock/replenish.rs::_replenish_due",
+        1,
+        "The hourly run drafts quotations for rules with an automatic trigger. The base step first admits only the Inventory service account or the system; the rules are selected by saved policy, not named by the caller, and each is handled in its own company. The account has no purchasing rights, and only counts leave the step.",
+    ),
+    (
         "purchase_stock/replenish.rs::warehouse_buy_route",
         1,
         "compares a bounded count of active local and shared rules on this route and destination to the caller-visible count; denies incomplete visibility, then reads and validates the selected rule as the caller",
@@ -2630,7 +2635,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "stock/reservation_scheduler/worker.rs::sync",
         1,
-        "After authorized reservation policy changes, synchronize only the service user's company memberships from the saved operation types.",
+        "After authorized changes of reservation policies or replenishment rules, synchronize only the service user's company memberships from the saved operation types and rules.",
     ),
     (
         "stock/orderpoint_ops.rs::company_horizon_days",

@@ -25,7 +25,7 @@ The **Inventory** application gives warehouse operators real-time visibility int
 
 * **Inventory User**: Processes receipts, deliveries, stock counts, scrap orders, and views stock reports.
 * **Inventory Administrator**: Configures Inventory Settings, Operation Types, Locations, Routes, Rules, Putaway Rules, Storage Categories, Package Types, Quality Control Points, and Landed Costs.
-* **Replenishment (Buy Route)**: Generating draft RFQs from reordering rules requires the **Purchase Stock** addon and Purchase User access.
+* **Replenishment (Buy Route)**: Generating draft RFQs from reordering rules requires the **Purchase Stock** addon and Purchase User access. The hourly run needs no user.
 
 <a id="choose-transfer-and-track-lots"></a>
 ## Opening Transfers from the Inventory Overview
@@ -70,10 +70,14 @@ The **Inventory** application gives warehouse operators real-time visibility int
 ## Replenishment with Reordering Rules (Buy Route)
 
 1. Open **Inventory → Operations → Replenishment** (or **More → Configuration → Replenishment**).
-2. Review or create a reordering rule specifying **Product**, **Location**, **Min Quantity**, **Max Quantity**, and the **Buy** route (make sure the product has an active Vendor Pricelist).
-3. Click **Request Quotation** (or let scheduled replenishment evaluate forecasted stock):
-   * When forecasted stock (on-hand + incoming − outgoing) drops below **Min Quantity**, ERPForAll drafts a Request for Quotation for the quantity required to restore stock to **Max Quantity**.
-   * If forecasted stock is already at or above **Min Quantity**, ERPForAll avoids unnecessary duplicate RFQs unless you specify a manual override quantity.
+2. Review or create a reordering rule specifying **Product**, **Location**, **Min Quantity** and **Max Quantity** (make sure the product has an active Vendor Pricelist). A rule without a route buys. **On Hand** and **Forecast** include the shelves and bins below the location.
+3. Click **Request Quotation** or **Order Once**. ERPForAll drafts a Request for Quotation for the quantity shown in **To Order**, or opens the rule's pending one:
+   * When forecasted stock (on-hand + incoming − outgoing) drops below **Min Quantity**, **To Order** is the quantity required to restore stock to **Max Quantity**, rounded up to whole units of the **Multiple**.
+   * If forecasted stock is already at or above **Min Quantity**, nothing is ordered unless you enter a quantity in **To Order Manual**. That quantity is ordered once and then cleared.
+4. Leave **Trigger** on **Auto** to have the quotation drafted for you. An hourly run handles every active rule that buys. A buyer still reviews and confirms each quotation. Choose **Manual** for a rule that you order yourself, or **Snooze 7 Days** to pause it.
+5. When the hourly run cannot order a rule, for example because the product has no vendor price, the rule shows the reason under **Not Ordered**. The filter with the same name lists these rules.
+
+Without the **Purchase Stock** addon, and for a rule whose route does not buy, **Order Once** creates a receipt instead. It follows the receiving steps of the warehouse. The hourly run leaves these rules alone.
 
 <a id="verify-stock-records"></a>
 ## Auditing Stock Position and Moves History

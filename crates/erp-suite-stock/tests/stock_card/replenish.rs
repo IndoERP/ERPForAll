@@ -19,7 +19,13 @@ async fn places(tx: &mut Transaction, company: i64) -> (i64, i64, i64, i64) {
 }
 
 /// A goods product kept in `unit` with a rule for the warehouse's stock location.
-async fn rule(tx: &mut Transaction, company: i64, unit: i64, min: &str, max: &str) -> Records {
+pub(super) async fn rule(
+    tx: &mut Transaction,
+    company: i64,
+    unit: i64,
+    min: &str,
+    max: &str,
+) -> Records {
     let (warehouse, stock, ..) = places(tx, company).await;
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let item = create(
