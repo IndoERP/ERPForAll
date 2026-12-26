@@ -61,7 +61,7 @@ You can settle an invoice or vendor bill in one payment or across multiple insta
 
 Open the posted customer invoice or vendor bill and choose **Credit Note**. Enter the reason and reversal date, then choose the method that matches the correction.
 
-- **Partial Refund** opens a draft with the remaining units and price. Keep the lines being returned, adjust their quantities, and confirm the credit.
+- **Partial Refund** opens a draft with the remaining units and price. Keep the lines being returned, adjust their quantities, and confirm the credit. When the original deducted a down payment, lower the **Unit Price** of the **Advance applied** line in the same proportion, or delete that line to credit the goods in full. The last credit takes the exact rest of the original, including tax rounding.
 - **Price Correction (No Returned Units)** leaves the billed units on the order unchanged. Enter the entire adjustment for each line in **Unit Price**. Keep **Quantity** and **Discount** at zero. A fixed tax per unit is incompatible with this method.
 - **Full Refund** requests posting and reconciliation of the entire original. After a partial credit has posted, use **Partial Refund** for the balance.
 

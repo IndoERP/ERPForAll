@@ -570,7 +570,7 @@ async fn post_authorized(
         }
         if headers.iter().any(|h| crate::invoice::is_invoice(&h.move_type)) {
             let () = moves.call(tx, "_prepare_order_advances", (false,)).await?;
-            super::credit::check_posting(tx, ids).await?;
+            super::credit::check_posting(tx, moves, ids).await?;
         }
         let mut vendor_dates = BTreeMap::<Date, Vec<i64>>::new();
         let mut customer_dates = BTreeMap::<Date, Vec<i64>>::new();
@@ -1677,10 +1677,12 @@ pub(super) async fn reverse_with_method(
             return Err(Error::user("A price-only credit requires an invoice, bill or receipt."));
         }
         let price_only = correction || hrow.try_get::<_, bool>(11).map_err(db)?;
-        let mut remaining = if crate::invoice::is_invoice(rev_type) {
-            super::credit::remaining(tx, source_id, method).await?
+        let (mut remaining, advances) = if crate::invoice::is_invoice(rev_type) {
+            let advances = super::credit::advances(tx, moves).await?;
+            let lines = super::credit::remaining(tx, source_id, method, &advances).await?;
+            (lines, advances)
         } else {
-            BTreeMap::new()
+            (BTreeMap::new(), BTreeSet::new())
         };
         let base_label = format!("Reversal of {}", orig_name.as_deref().unwrap_or("Entry"));
         let ref_label = match &reason_owned {
@@ -1704,7 +1706,9 @@ pub(super) async fn reverse_with_method(
             }
             let mut partial = false;
             remaining.retain(|id, (qty, _)| {
-                if let Some(Value::Decimal(ceiling)) = limits.get(id.to_string().as_str()) {
+                if advances.contains(id) {
+                    true
+                } else if let Some(Value::Decimal(ceiling)) = limits.get(id.to_string().as_str()) {
                     partial |= *ceiling < *qty;
                     *qty = (*qty).min(*ceiling);
                     *qty > Decimal::ZERO
@@ -1713,7 +1717,8 @@ pub(super) async fn reverse_with_method(
                     delivery_return.is_none()
                 }
             });
-            if (remaining.is_empty() || (method == "cancel" && partial))
+            let settled = super::credit::settled(&remaining, &advances);
+            if (settled || (method == "cancel" && partial))
                 && let Some(Value::Int(root)) = limits.get("blocked_delivery")
             {
                 return Err(Error::user(format!(
@@ -1723,9 +1728,10 @@ pub(super) async fn reverse_with_method(
             if method == "cancel" && partial {
                 return Err(Error::user("A full cancellation requires all billed goods to be returned."));
             }
-            if remaining.is_empty() {
+            if settled {
                 return Err(Error::user("No returned goods remain to credit on this document."));
             }
+            super::credit::share_deductions(tx, source_id, &advances, &mut remaining).await?;
         }
         let mut mvals = RawVals::new();
         mvals.insert("move_type".into(), Cell::Str(rev_type.into()));
@@ -1840,6 +1846,7 @@ pub(super) async fn reverse_with_method(
             lvals.insert("move_id".into(), Cell::Id(rev_id));
             if let Some(transfer) = delivery_return
                 && display_type == "product"
+                && !advances.contains(&src_line_id)
             {
                 lvals.insert("delivery_return_id".into(), Cell::BigInt(erp_sdk::BigInt::from_i64(transfer)));
             }

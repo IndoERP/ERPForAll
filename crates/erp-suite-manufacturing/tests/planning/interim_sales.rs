@@ -46,6 +46,13 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
         let variance = account(&mut tx, company, "SI630", "expense").await;
         let income = account(&mut tx, company, "SI410", "income").await;
         account(&mut tx, company, "SI121", "asset_receivable").await;
+        let deposits = account(&mut tx, company, "SI220", "liability_current").await;
+        tx.execute(
+            "UPDATE res_company SET customer_deposit_account_id=$2 WHERE id=$1",
+            &[&company, &deposits],
+        )
+        .await
+        .unwrap();
         let journal = create(
             &mut tx,
             "account.journal",
@@ -371,7 +378,105 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                     .contains("Validate the return")
             );
         }
+
+        // A returned unit gives back its part of the advance that paid for it.
+        let (_, incoming) = setup.purchase(&mut tx, RawVals::new()).await;
+        let line = incoming.related(&mut tx, "move_line_ids").await.unwrap();
+        line.write(
+            &mut tx,
+            RawVals::new().set_cell("lot_name", text("LOT-ADVANCE")),
+        )
+        .await
+        .unwrap();
+        action_done(&incoming, &mut tx, "button_validate").await;
+        let order = create(
+            &mut tx,
+            "sale.order",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("partner_id", Cell::Id(customer_id))
+                .set_commands(
+                    "order_line",
+                    [Command::Create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(setup.item))
+                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::TWO))
+                            .set_cell("price_unit", Cell::Decimal(Decimal::from(50))),
+                    )],
+                ),
+        )
+        .await;
+        action_done(&order, &mut tx, "action_confirm").await;
+        let wizard = create(
+            &mut tx,
+            "sale.advance.payment.inv",
+            RawVals::new()
+                .set_cell("sale_order_id", Cell::Id(order.int().unwrap()))
+                .set_cell("advance_payment_method", text("fixed"))
+                .set_cell("fixed_amount", Cell::Decimal(Decimal::from(30))),
+        )
+        .await;
+        let advance = document(&mut tx, &wizard, "action_create_invoices").await;
+        action_done(&advance, &mut tx, "action_post").await;
+        let delivery = order.related(&mut tx, "direct_delivery_id").await.unwrap();
+        action_done(&delivery, &mut tx, "action_assign").await;
+        action_done(&delivery, &mut tx, "button_validate").await;
+        let invoice = document(&mut tx, &order, "action_create_draft_invoice").await;
+        action_done(&invoice, &mut tx, "action_post").await;
+        for (record, field, value) in [(&invoice, "amount_total", 70), (&order, "advance_open", 0)]
+        {
+            assert_eq!(
+                record.cell(&mut tx, field).await.unwrap(),
+                Cell::Decimal(Decimal::from(value))
+            );
+        }
+        let direct = tx
+            .savepoint(async |tx| invoice.call::<_, Value>(tx, "action_reverse", ()).await)
+            .await
+            .unwrap_err();
+        assert!(
+            direct.to_string().contains("Validate the return"),
+            "{direct}"
+        );
+        for open in [15, 30] {
+            let Value::Map(result) = action(&delivery, &mut tx, "action_return").await else {
+                unreachable!("Return form expected")
+            };
+            let Some(Value::Int(id)) = result.get("res_id") else {
+                unreachable!("Return transfer expected")
+            };
+            let returned = delivery.browse([*id]).unwrap();
+            returned
+                .related(&mut tx, "move_ids")
+                .await
+                .unwrap()
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE)),
+                )
+                .await
+                .unwrap();
+            action_done(&returned, &mut tx, "action_assign").await;
+            action_done(&returned, &mut tx, "button_validate").await;
+            let credit = document(&mut tx, &returned, "action_credit_return").await;
+            action_done(&credit, &mut tx, "action_post").await;
+            for (record, field, value) in [
+                (&credit, "amount_total", 35),
+                (&order, "advance_open", open),
+            ] {
+                assert_eq!(
+                    record.cell(&mut tx, field).await.unwrap(),
+                    Cell::Decimal(Decimal::from(value)),
+                    "{field}"
+                );
+            }
+        }
+        assert_eq!(posted_balance(&mut tx, deposits).await, Decimal::from(-30));
     });
+}
+
+async fn action_done(record: &Records, tx: &mut Transaction, method: &'static str) {
+    record.call::<_, ()>(tx, method, ()).await.unwrap();
 }
 
 fn dated(day: Date) -> RawVals {

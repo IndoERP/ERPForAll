@@ -127,6 +127,22 @@ note for the open posted balance or **Cancel and keep advance** to retain that b
 Pending drafts are cancelled in the same transaction. Posted goods documents and downstream
 fulfilment can still prevent cancellation. Use a credit note to correct a posted advance.
 
+**Give back a part of an advance:** open the advance document, choose **Credit Note** and
+**Partial Refund**, and lower **Unit Price** to the untaxed amount to give back. Repeat it for
+the rest; each new draft proposes what is still open.
+
+**Credit a document that deducted an advance:** the credit note also returns the deduction to
+the advance.
+
+- A credit note from a validated return transfer takes the part of the deduction that belongs to
+  the returned goods.
+- **Partial Refund** proposes all remaining goods and the whole remaining deduction. When you
+  lower the quantity of the goods, lower the unit price of the **Advance applied** line in the
+  same proportion: for 1 of 10 units, a tenth of it. A credit note cannot have a negative total.
+- Delete the **Advance applied** line to credit the goods in full to the partner. The advance
+  then stays used.
+- **Price Correction** changes only the goods. The advance stays fully used.
+
 ## Upgrade verification
 
 On a copy of an existing installation, compare posted document balances before and after

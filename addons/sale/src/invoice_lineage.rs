@@ -411,6 +411,21 @@ impl SalesInvoiceHeader {
     }
 
     #[method(override)]
+    async fn _order_advance_items(
+        this: &RecordSet<AccountMove>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<Vec<i64>> {
+        let mut items: Vec<i64> = sup.call(tx, this.as_records(), ()).await?;
+        items.extend(
+            crate::downpayment::POLICY
+                .items(tx, this.as_records())
+                .await?,
+        );
+        Ok(items)
+    }
+
+    #[method(override)]
     async fn unlink(this: &RecordSet<AccountMove>, tx: &mut Transaction, sup: Super) -> Result<()> {
         this.check_access(tx, Operation::Unlink).await?;
         tx.savepoint(async |tx| {

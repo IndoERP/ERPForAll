@@ -1006,6 +1006,22 @@ impl Policy {
         }
     }
 
+    /// The advance items of `moves`.
+    pub async fn items(&self, tx: &mut Transaction, moves: &Records) -> Result<Vec<i64>> {
+        tx.query(
+            &format!(
+                "SELECT k.item_id::bigint FROM ({}) k JOIN account_move_line l ON l.id=k.item_id
+                 WHERE l.move_id=ANY($1)",
+                self.links
+            ),
+            &[&moves.ids()],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect()
+    }
+
     /// Synchronize the order version before reading posted balances. Deductions
     /// and credit notes may use only funding already posted or in this batch.
     pub async fn check_post(
@@ -1162,6 +1178,15 @@ impl AccountMove {
         _reset: bool,
     ) -> Result<()> {
         Ok(())
+    }
+
+    /// The items of these documents that register, use or give back an order advance.
+    #[method]
+    async fn _order_advance_items(
+        _this: &RecordSet<AccountMove>,
+        _tx: &mut Transaction,
+    ) -> Result<Vec<i64>> {
+        Ok(Vec::new())
     }
 
     /// Only an installed source can identify a bill paid entirely by its deposits.

@@ -197,9 +197,13 @@ async fn validate_invoices(
         }
         let total = decimal(nth(&totals, i, "amount_total")?)?;
         if total < Decimal::ZERO {
-            problems.push(format!(
-                "{what} {id}: the total is negative; record a credit note instead."
-            ));
+            problems.push(if super::is_refund(kind) {
+                format!(
+                    "Credit note {id}: the credited lines are worth less than the deductions on it. Lower or delete the deduction lines, such as Advance applied."
+                )
+            } else {
+                format!("{what} {id}: the total is negative; record a credit note instead.")
+            });
         } else if !sale && total.is_zero() && with_lines.contains(id) {
             let covered: bool = records
                 .browse([*id])?

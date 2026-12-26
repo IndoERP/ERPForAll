@@ -49,6 +49,17 @@ impl DirectBill {
     }
 
     #[method(override)]
+    async fn _order_advance_items(
+        this: &RecordSet<AccountMove>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<Vec<i64>> {
+        let mut items: Vec<i64> = sup.call(tx, this.as_records(), ()).await?;
+        items.extend(crate::deposit::POLICY.items(tx, this.as_records()).await?);
+        Ok(items)
+    }
+
+    #[method(override)]
     async fn _advance_covers_bill(
         this: &RecordSet<AccountMove>,
         tx: &mut Transaction,
