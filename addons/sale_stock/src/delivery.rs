@@ -657,6 +657,11 @@ impl Plan {
                 "Direct delivery did not preserve order-line membership.",
             ));
         }
+        // linked first: what runs at the confirmation finds the order of the transfer
+        tx.execute(
+            "INSERT INTO sale_stock_delivery_link (company_id, order_id, picking_id) VALUES ($1, $2, $3)",
+            &[&self.company, &self.order, &picking_id],
+        ).await?;
         trade_steps::confirm(
             tx,
             &picking,
@@ -671,10 +676,6 @@ impl Plan {
             self.scheduled,
         )
         .await?;
-        tx.execute(
-            "INSERT INTO sale_stock_delivery_link (company_id, order_id, picking_id) VALUES ($1, $2, $3)",
-            &[&self.company, &self.order, &picking_id],
-        ).await?;
         tx.execute(
             "INSERT INTO sale_stock_delivery_move_link (company_id, move_id, sale_line_id, bundle_slot) \
              SELECT $1, move_id, line_id, slot FROM unnest($2::int8[], $3::int8[], $4::int8[], $5::bool[]) \

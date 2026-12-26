@@ -73,7 +73,7 @@ pub struct StockPickingDelivery {
         string = "Carrier"
     )]
     pub carrier_id: Option<RecId>,
-    /// Carrier tracking number returned or entered at dispatch.
+    /// The tracking number that the carrier gave, entered at dispatch.
     #[field(char, copy = false, string = "Tracking Reference")]
     pub carrier_tracking_ref: Option<Arc<str>>,
     /// Calculated shipping cost for this transfer.
@@ -212,46 +212,66 @@ impl StockPickingDelivery {
         Ok(())
     }
 
-    /// Dispatch transfer to the configured carrier, computing shipping price and assigning a
-    /// tracking reference if one has not been provided yet.
+    /// Dispatch the transfer: compute the shipping cost and record the tracking number that the
+    /// carrier gave, usually after validation. Calling it again corrects the number.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_send_to_shipper(
         this: &RecordSet<StockPicking>,
         tx: &mut Transaction,
+        prompt_value: String,
     ) -> Result<()> {
+        let tracking = prompt_value.trim();
+        if tracking.is_empty() {
+            return Err(Error::user(
+                "Enter the tracking reference that the carrier gave you.",
+            ));
+        }
         Self::action_compute_shipping_cost(this, tx).await?;
         let records = this.as_records().clone();
         let picking_id = records.ensure_one()?.int()?;
         let uid = records.env().uid();
-        let rows = tx
+        tx.execute(
+            "UPDATE stock_picking \
+             SET carrier_tracking_ref = $2, write_uid = $3, write_date = (now() AT TIME ZONE 'UTC') \
+             WHERE id = $1",
+            &[&picking_id, &tracking, &uid],
+        )
+        .await?;
+        records
+            .modified_external(tx, &["carrier_tracking_ref"])
+            .await
+    }
+
+    /// The transfer that ships an order starts with the order's delivery method, a backorder with
+    /// the method of the transfer it was split from.
+    #[method(override)]
+    async fn _after_stock_confirmation(
+        this: &RecordSet<StockPicking>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let records = this.as_records();
+        sup.call(tx, records, ()).await?;
+        tx.flush().await?;
+        let changed = tx
             .query(
-                "SELECT state, carrier_tracking_ref FROM stock_picking WHERE id = $1 FOR UPDATE",
-                &[&picking_id],
+                "UPDATE stock_picking p SET carrier_id = chosen.carrier_id \
+                 FROM (SELECT t.id, COALESCE(parent.carrier_id, o.carrier_id) AS carrier_id \
+                       FROM stock_picking t \
+                       LEFT JOIN stock_picking parent ON parent.id = t.backorder_id \
+                       LEFT JOIN sale_stock_delivery_link l ON l.picking_id = t.id \
+                       LEFT JOIN sale_order o ON o.id = l.order_id \
+                       WHERE t.id = ANY($1) AND t.carrier_id IS NULL) chosen \
+                 WHERE p.id = chosen.id AND chosen.carrier_id IS NOT NULL RETURNING p.id::int8",
+                &[&records.ids()],
             )
-            .await?;
-        let row = rows
-            .first()
-            .ok_or_else(|| Error::missing("Transfer not found."))?;
-        let state: String = row.try_get(0).map_err(db_err)?;
-        if state == "cancel" {
-            return Err(Error::user("Cannot dispatch a cancelled transfer."));
-        }
-        let existing: Option<String> = row.try_get(1).map_err(db_err)?;
-        if existing.as_deref().is_none_or(|s| s.trim().is_empty()) {
-            let tracking = format!("TRK-{picking_id:06}");
-            tx.execute(
-                "UPDATE stock_picking \
-                 SET carrier_tracking_ref = $2, write_uid = $3, write_date = (now() AT TIME ZONE 'UTC') \
-                 WHERE id = $1",
-                &[&picking_id, &tracking, &uid],
-            )
-            .await?;
-            records
-                .modified_external(tx, &["carrier_tracking_ref"])
-                .await?;
-        }
-        Ok(())
+            .await?
+            .iter()
+            .map(|row| row.try_get(0).map_err(db_err))
+            .collect::<Result<Vec<i64>>>()?;
+        tx.invalidate_records(&records.browse(changed)?, Some(&["carrier_id"]))
+            .await
     }
 }
 
