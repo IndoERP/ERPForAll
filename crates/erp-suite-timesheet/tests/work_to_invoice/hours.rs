@@ -1103,6 +1103,13 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
         .await
         .int()
         .unwrap();
+        record(&tx, "res.users", worker)
+            .write(
+                &mut tx,
+                RawVals::new().set_commands("company_ids", [Command::link(real(sister))]),
+            )
+            .await
+            .unwrap();
         let transfer = async |tx: &mut Transaction| {
             record(tx, "hr.employee", person)
                 .write(
