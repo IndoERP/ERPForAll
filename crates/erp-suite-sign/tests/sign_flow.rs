@@ -98,8 +98,10 @@ fn run_scenario(bridge: bool) {
             let system_group:i64=client.query_one("SELECT res_id::bigint FROM ir_model_data WHERE module='base' AND name='group_system'",&[]).await.unwrap().get(0);
             let person = |name: &str, companies: &[i64], group: i64| {
                 let companies = companies.iter().map(|id| RecId::from_real(*id).unwrap()).collect();
+                let login = name.to_lowercase().replace(' ',".");
                 RawVals::new().set_cell("name",Cell::Str(name.into()))
-                    .set_cell("login",Cell::Str(name.to_lowercase().replace(' ',".").into()))
+                    .set_cell("email",Cell::Str(format!("{login}@example.invalid").into()))
+                    .set_cell("login",Cell::Str(login.into()))
                     .set_cell("company_id",Cell::Id(home))
                     .set_commands("company_ids",[Command::Set(companies)])
                     .set_commands("group_ids",[Command::Set(vec![RecId::from_real(group).unwrap()])])
@@ -189,6 +191,12 @@ fn run_scenario(bridge: bool) {
                 assert!(Box::pin(execute(&mut tx,session,PublicAction::Detail)).await.is_err());
                 tx.rollback().await.unwrap();
                 drop(tx);
+                while job_runner(&orm).tick().await.unwrap().claimed > 0 {}
+                let told = std::mem::take(&mut *outside.mailbox.lock().unwrap());
+                assert_eq!(told.len(),1);
+                assert_eq!(told[0].recipient,"signing.staff@example.invalid");
+                assert_eq!(told[0].subject,"Your signing request was declined");
+                assert_eq!(told[0].body,"Recipient declined to sign \"Contract\".\n\nReason: Terms need correcting");
                 Box::pin(quick_upload(&orm, company, sender, home)).await;
             }
             Box::pin(delivery_and_completion(&orm,company,sender,home,&outside.mailbox,bridge)).await;
@@ -659,7 +667,25 @@ async fn delivery_and_completion(
     drop(tx);
 
     assert_eq!(runner.tick().await.unwrap().claimed, 1);
-    assert_eq!(runner.tick().await.unwrap().claimed, 1);
+    while runner.tick().await.unwrap().claimed > 0 {}
+    let mut told = mailbox.lock().unwrap()[2..]
+        .iter()
+        .map(|mail| (mail.recipient.clone(), mail.subject.clone()))
+        .collect::<Vec<_>>();
+    told.sort();
+    assert_eq!(
+        told,
+        [
+            (
+                "customer@example.invalid".into(),
+                "Your signed documents are ready".into()
+            ),
+            (
+                "signing.staff@example.invalid".into(),
+                "Your signing request is completed".into()
+            )
+        ]
+    );
     let mut tx = orm.begin_opts(caller(sender, company)).await.unwrap();
     let displayed = json(
         Box::pin(execute(&mut tx, &session, PublicAction::Detail))

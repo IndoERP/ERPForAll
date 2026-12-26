@@ -623,6 +623,11 @@ async fn decline(
         &[&person.id],
     )
     .await?;
+    tx.execute(
+        "UPDATE sign_request SET decline_reason=$2 WHERE id=$1",
+        &[&req.id, &reason],
+    )
+    .await?;
     workflow::transition(tx, req, "declined").await?;
     workflow::evidence(
         tx,

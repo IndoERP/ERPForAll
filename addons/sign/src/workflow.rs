@@ -180,6 +180,9 @@ pub(crate) async fn transition(tx: &mut Transaction, req: &Request, state: &str)
     if changed != 1 {
         return Err(inconsistent());
     }
+    if matches!(state, "completed" | "declined" | "expired") {
+        crate::jobs::tell_sender(tx, req).await?;
+    }
     Ok(())
 }
 
