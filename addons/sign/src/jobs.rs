@@ -10,7 +10,7 @@ use erp_sdk::jobs::{
 };
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json::{Value as Json, json};
-use erp_sdk::{BoxFuture, Operation, PrincipalKind, UserId, attachments};
+use erp_sdk::{BoxFuture, ErrorKind, Operation, PrincipalKind, UserId, attachments};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Mutex, time::Duration};
 
@@ -18,6 +18,8 @@ const MAIL: &str = "sign.deliver";
 const EXPIRE: &str = "sign.expire";
 const FINALIZE: &str = "sign.finalize";
 const MAX_ENVELOPE_BYTES: usize = 48 * 1024 * 1024;
+const SEAL_ATTEMPTS: u32 = 8;
+const SEAL_WAITING: &str = "The documents are not sealed yet. Sealing is tried again by itself for about half an hour. If this message stays, check the signing worker, its certificate profile and the timestamp service, then select Retry Seal.";
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -41,8 +43,9 @@ struct RequestArgs {
     request: i64,
 }
 
-/// Queue a job of `req`. It works in the company of the request, which need not be the first of
-/// the companies that the caller has selected.
+/// Queue a job of `req`, or run the one that the caller has waiting already now. It works in the
+/// company of the request, which need not be the first of the companies that the caller has
+/// selected.
 async fn enqueue(
     tx: &mut Transaction,
     req: &Request,
@@ -52,8 +55,10 @@ async fn enqueue(
     when: When,
 ) -> Result<()> {
     let env = tx.env().with_company(req.company)?;
+    // A job keeps the rights of whoever queued it, so the job of another user cannot stand in.
+    let key = format!("{key}:{}", env.uid());
     let mut job = EnqueueRequest::new(kind)
-        .dedup(JobKey::new(&key)?, OnDuplicate::Keep)
+        .dedup(JobKey::new(&key)?, OnDuplicate::Earliest)
         .payload(payload)?
         .at(when);
     if env.principal().kind() == PrincipalKind::System {
@@ -148,6 +153,16 @@ pub(crate) async fn queue_finalization(tx: &mut Transaction, req: &Request) -> R
         When::Now,
     )
     .await
+}
+
+/// Which attempt this run is. The runner starts counting again after every committed chunk, so a
+/// job that waits for an outside service keeps its own number in its progress.
+fn attempt(ctx: &JobContext<'_>) -> std::result::Result<u32, JobError> {
+    Ok(ctx.progress::<Option<u32>>()?.flatten().unwrap_or(0) + 1)
+}
+
+fn wait_after(attempt: u32) -> RunOutcome {
+    RunOutcome::RescheduleAfter(Duration::from_secs(30 << (attempt - 1).min(4)))
 }
 
 struct Deliver;
@@ -406,10 +421,11 @@ async fn publish(
     sealed: &[(Document, SealedPdf)],
 ) -> Result<()> {
     let req = workflow::request(tx, request, true).await?;
-    if req.state == "completed" {
+    // Another run completed the request, or somebody cancelled it after an earlier failure.
+    if req.state != "sealing" {
         return Ok(());
     }
-    if req.state != "sealing" || sealed.is_empty() {
+    if sealed.is_empty() {
         return Err(inconsistent());
     }
     let records = tx.env().records("sign.request")?.browse([request])?;
@@ -492,6 +508,92 @@ async fn publish(
     Ok(())
 }
 
+async fn seal(
+    ctx: &mut JobContext<'_>,
+    id: i64,
+    attempt: u32,
+) -> std::result::Result<(), JobError> {
+    let handoff = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&handoff);
+    let input = ctx
+        .chunk(move |tx| {
+            let slot = Arc::clone(&slot);
+            Box::pin(async move {
+                let Some(input) = seal_input(tx, id).await? else {
+                    return Ok(ChunkResult::done(attempt, 0));
+                };
+                *slot.lock().map_err(|_| inconsistent())? = Some(input);
+                Ok(ChunkResult::more(attempt, 0, Some(1)))
+            })
+        })
+        .await?;
+    if input.finished {
+        return Ok(());
+    }
+    let input = handoff
+        .lock()
+        .map_err(|_| inconsistent())?
+        .take()
+        .ok_or_else(inconsistent)?;
+    let results = ctx
+        .external(async move |token| {
+            let Some(profile) = input.request.profile else {
+                return Err(JobError::permanent(
+                    "sign_profile",
+                    "The signing profile was not frozen.",
+                ));
+            };
+            let mut output = Vec::with_capacity(input.documents.len());
+            let mut bytes_written = 0usize;
+            for (doc, bytes, marks) in input.documents {
+                if token.is_cancelled() {
+                    return Err(JobError::transient(
+                        "sign_cancelled",
+                        "Organization sealing was cancelled.",
+                    ));
+                }
+                let sealed = input
+                    .runtime
+                    .sealer
+                    .seal(input.request.company, &profile, bytes, marks)
+                    .await
+                    .map_err(|error| {
+                        if error.kind() == ErrorKind::Validation {
+                            JobError::permanent(
+                                "sign_refused",
+                                format!(
+                                    "{}: {error} Cancel this request and send a corrected one.",
+                                    doc.name
+                                ),
+                            )
+                        } else {
+                            JobError::transient("sign_sealing", error.to_string())
+                        }
+                    })?;
+                bytes_written = bytes_written.saturating_add(sealed.bytes.len());
+                if bytes_written > MAX_ENVELOPE_BYTES * 2 {
+                    return Err(JobError::permanent(
+                        "sign_size",
+                        "Sealed PDFs exceed the envelope limit.",
+                    ));
+                }
+                output.push((doc, sealed));
+            }
+            Ok(output)
+        })
+        .await?;
+    let results = Arc::new(results);
+    ctx.chunk(move |tx| {
+        let results = Arc::clone(&results);
+        Box::pin(async move {
+            publish(tx, id, &results).await?;
+            Ok(ChunkResult::done(attempt, 1))
+        })
+    })
+    .await?;
+    Ok(())
+}
+
 impl JobHandler for Finalize {
     fn run<'a>(
         &'a self,
@@ -500,72 +602,41 @@ impl JobHandler for Finalize {
         Box::pin(async move {
             let args: RequestArgs = ctx.payload()?;
             let id = args.request;
-            let handoff = Arc::new(Mutex::new(None));
-            let slot = Arc::clone(&handoff);
-            let input = ctx
-                .chunk(move |tx| {
-                    let slot = Arc::clone(&slot);
-                    Box::pin(async move {
-                        let Some(input) = seal_input(tx, id).await? else {
-                            return Ok(ChunkResult::done((), 0));
-                        };
-                        *slot.lock().map_err(|_| inconsistent())? = Some(input);
-                        Ok(ChunkResult::more((), 0, Some(1)))
-                    })
-                })
-                .await?;
-            if input.finished {
+            let attempt = attempt(ctx)?;
+            let Err(error) = seal(ctx, id, attempt).await else {
                 return Ok(RunOutcome::Done);
-            }
-            let input = handoff
-                .lock()
-                .map_err(|_| inconsistent())?
-                .take()
-                .ok_or_else(inconsistent)?;
-            let results = ctx.external(async move |token| {
-                let Some(profile) = input.request.profile else {
-                    return Err(JobError::permanent("sign_profile","The signing profile was not frozen."));
-                };
-                let mut output = Vec::with_capacity(input.documents.len());
-                let mut bytes_written = 0usize;
-                for (doc,bytes,marks) in input.documents {
-                    if token.is_cancelled() {
-                        return Err(JobError::transient("sign_cancelled","Organization sealing was cancelled."));
-                    }
-                    let sealed = input.runtime.sealer.seal(input.request.company,&profile,bytes,marks).await
-                        .map_err(|_| JobError::transient("sign_sealing","Organization sealing did not finish. Check the signing worker and profile."))?;
-                    bytes_written = bytes_written.saturating_add(sealed.bytes.len());
-                    if bytes_written > MAX_ENVELOPE_BYTES * 2 {
-                        return Err(JobError::permanent("sign_size","Sealed PDFs exceed the envelope limit."));
-                    }
-                    output.push((doc,sealed));
-                }
-                Ok(output)
-            }).await;
-            let results = match results {
-                Ok(results) => results,
-                Err(error @ (JobError::Transient { .. } | JobError::Permanent { .. })) => {
-                    ctx.chunk(move |tx| Box::pin(async move {
-                        tx.execute(
-                            "UPDATE sign_request SET seal_error='Organization sealing failed. Check the worker and certificate profile, then retry.' WHERE id=$1 AND state='sealing'",
-                            &[&id],
-                        ).await?;
-                        Ok(ChunkResult::more((),0,Some(1)))
-                    })).await?;
-                    return Err(error);
-                }
-                Err(error) => return Err(error),
             };
-            let results = Arc::new(results);
+            let (message, waits) = match &error {
+                JobError::Transient { .. } => (SEAL_WAITING.to_owned(), attempt < SEAL_ATTEMPTS),
+                JobError::Permanent { message, .. } => (message.to_string(), false),
+                // The job was cancelled, or lost its lease or its user: it may not write any more.
+                _ => return Err(error),
+            };
             ctx.chunk(move |tx| {
-                let results = Arc::clone(&results);
+                let message = message.clone();
                 Box::pin(async move {
-                    publish(tx, id, &results).await?;
-                    Ok(ChunkResult::done((), 1))
+                    tx.execute(
+                        "UPDATE sign_request SET seal_error=$2 WHERE id=$1 AND state='sealing'",
+                        &[&id, &message],
+                    )
+                    .await?;
+                    Ok(ChunkResult::more(attempt, 0, Some(1)))
                 })
             })
             .await?;
-            Ok(RunOutcome::Done)
+            match error {
+                JobError::Transient { .. } if waits => Ok(wait_after(attempt)),
+                JobError::Transient {
+                    code,
+                    message,
+                    source,
+                } => Err(JobError::Permanent {
+                    code,
+                    message,
+                    source,
+                }),
+                error => Err(error),
+            }
         })
     }
 }

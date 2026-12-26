@@ -102,6 +102,7 @@ pub(crate) struct Request {
     pub validity: i32,
     pub expires: Option<i64>,
     pub profile: Option<String>,
+    pub seal_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,9 +143,9 @@ pub(crate) async fn now(tx: &mut Transaction) -> Result<i64> {
 pub(crate) async fn request(tx: &mut Transaction, id: i64, lock: bool) -> Result<Request> {
     tx.flush().await?;
     let sql = if lock {
-        "SELECT id::bigint,company_id::bigint,sender_id::bigint,name,state,validity_days,expires_epoch,seal_profile FROM sign_request WHERE id=$1 FOR UPDATE"
+        "SELECT id::bigint,company_id::bigint,sender_id::bigint,name,state,validity_days,expires_epoch,seal_profile,seal_error FROM sign_request WHERE id=$1 FOR UPDATE"
     } else {
-        "SELECT id::bigint,company_id::bigint,sender_id::bigint,name,state,validity_days,expires_epoch,seal_profile FROM sign_request WHERE id=$1"
+        "SELECT id::bigint,company_id::bigint,sender_id::bigint,name,state,validity_days,expires_epoch,seal_profile,seal_error FROM sign_request WHERE id=$1"
     };
     let rows = tx.query(sql, &[&id]).await?;
     let r = rows.first().ok_or_else(unavailable)?;
@@ -157,6 +158,7 @@ pub(crate) async fn request(tx: &mut Transaction, id: i64, lock: bool) -> Result
         validity: r.try_get(5).map_err(|_| inconsistent())?,
         expires: r.try_get(6).map_err(|_| inconsistent())?,
         profile: r.try_get(7).map_err(|_| inconsistent())?,
+        seal_error: r.try_get(8).map_err(|_| inconsistent())?,
     })
 }
 
@@ -838,9 +840,9 @@ impl SignRequest {
             true,
         )
         .await?;
-        if req.state != "sealing" || req.sender != record.env().uid() {
-            return Err(Error::access(
-                "The original sender can retry a request awaiting organization sealing.",
+        if req.state != "sealing" {
+            return Err(Error::validation(
+                "Only a request with the status Sealing can be sealed again.",
             ));
         }
         crate::jobs::queue_finalization(tx, &req).await
@@ -860,9 +862,9 @@ impl SignRequest {
             true,
         )
         .await?;
-        if req.state != "sent" {
+        if req.state != "sent" && (req.state != "sealing" || req.seal_error.is_none()) {
             return Err(Error::validation(
-                "Only a request waiting for signatures can be cancelled.",
+                "Only a request that waits for signatures, or whose sealing failed, can be cancelled.",
             ));
         }
         transition(tx, &req, "cancelled").await?;
