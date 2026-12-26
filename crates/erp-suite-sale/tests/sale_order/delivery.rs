@@ -3124,44 +3124,44 @@ fn picked_bundle_has_one_sale_and_delivers_and_bills_each_accepted_slot_once() {
     });
 }
 
-async fn desk_set(tx: &mut Transaction, env: &erp_sdk::Env, company: i64) -> (i64,i64,Records) {
-        let keyboard = product(tx, "Keyboard", "consu").await;
-        let mouse = product(tx, "Mouse", "consu").await;
-        let sku = product(tx, "Desk set", "combo").await;
-        let set = env
-            .records("product.product")
-            .unwrap()
-            .browse([sku])
-            .unwrap();
-        let template = set
-            .related(tx, "product_tmpl_id")
-            .await
-            .unwrap()
-            .int()
-            .unwrap();
-        let slot = |name: &str, product, count: i32| {
-            RawVals::new()
-                .set_cell("name", Cell::Str(name.into()))
-                .set_cell("product_tmpl_id", Cell::Id(template))
-                .set_cell("default_product_id", Cell::Id(product))
-                .set_cell("quantity", Cell::Decimal(Decimal::from(count)))
-                .set_cell("allocation_weight", Cell::Decimal(Decimal::from(6 / count)))
-        };
-        env.records("product.bundle.slot")
-            .unwrap()
-            .create(
-                tx,
-                vec![slot("Keyboard", keyboard, 1), slot("Mice", mouse, 3)],
-            )
-            .await
-            .unwrap();
-        tx.execute(
-            "UPDATE stock_picking_type SET create_backorder='always' WHERE company_id=$1",
-            &[&company],
+async fn desk_set(tx: &mut Transaction, env: &erp_sdk::Env, company: i64) -> (i64, i64, Records) {
+    let keyboard = product(tx, "Keyboard", "consu").await;
+    let mouse = product(tx, "Mouse", "consu").await;
+    let sku = product(tx, "Desk set", "combo").await;
+    let set = env
+        .records("product.product")
+        .unwrap()
+        .browse([sku])
+        .unwrap();
+    let template = set
+        .related(tx, "product_tmpl_id")
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let slot = |name: &str, product, count: i32| {
+        RawVals::new()
+            .set_cell("name", Cell::Str(name.into()))
+            .set_cell("product_tmpl_id", Cell::Id(template))
+            .set_cell("default_product_id", Cell::Id(product))
+            .set_cell("quantity", Cell::Decimal(Decimal::from(count)))
+            .set_cell("allocation_weight", Cell::Decimal(Decimal::from(6 / count)))
+    };
+    env.records("product.bundle.slot")
+        .unwrap()
+        .create(
+            tx,
+            vec![slot("Keyboard", keyboard, 1), slot("Mice", mouse, 3)],
         )
         .await
         .unwrap();
-        tx.invalidate_all().await.unwrap();
+    tx.execute(
+        "UPDATE stock_picking_type SET create_backorder='always' WHERE company_id=$1",
+        &[&company],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
 
     (keyboard, mouse, set)
 }
@@ -3171,53 +3171,82 @@ fn a_whole_bundle_can_come_back_on_its_separate_shipments() {
     run(async {
         use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
 
-        let (db,orm) = cloned_sales(true).await;
-        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID).await.unwrap();
+        let (db, orm) = cloned_sales(true).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         admin(&mut tx).await;
         let world = world(&mut tx).await;
         let env = tx.env().with_company(world.company).unwrap();
         let salesperson = user(&mut tx, "split-package", "group_sale_salesman").await;
-        let (keyboard,mouse,set) = desk_set(&mut tx,&env,world.company).await;
-        write(&mut tx,&set,RawVals::new()
-            .set_cell("list_price",Cell::Decimal(Decimal::from(400)))
-            .set_cell("invoice_policy",Cell::Str("delivery".into()))).await.unwrap();
-        let (order, line, _) = order_with_product(&mut tx,&world,salesperson,set.ids()[0],RawVals::new()).await;
-        let order=env.records("sale.order").unwrap().browse([order]).unwrap();
-        let line=env.records("sale.order.line").unwrap().browse([line]).unwrap();
-        act(&mut tx,&order,"action_confirm").await.unwrap();
+        let (keyboard, mouse, set) = desk_set(&mut tx, &env, world.company).await;
+        write(
+            &mut tx,
+            &set,
+            RawVals::new()
+                .set_cell("list_price", Cell::Decimal(Decimal::from(400)))
+                .set_cell("invoice_policy", Cell::Str("delivery".into())),
+        )
+        .await
+        .unwrap();
+        let (order, line, _) =
+            order_with_product(&mut tx, &world, salesperson, set.ids()[0], RawVals::new()).await;
+        let order = env.records("sale.order").unwrap().browse([order]).unwrap();
+        let line = env
+            .records("sale.order.line")
+            .unwrap()
+            .browse([line])
+            .unwrap();
+        act(&mut tx, &order, "action_confirm").await.unwrap();
 
         let mut shipments = Vec::new();
-        for (product,quantity) in [(keyboard,3),(mouse,9)] {
+        for (product, quantity) in [(keyboard, 3), (mouse, 9)] {
             let id: i64 = tx.query(
                 "SELECT m.picking_id FROM stock_move m
                    JOIN sale_stock_delivery_move_link l ON l.move_id=COALESCE(m.backorder_root_move_id,m.id)
                   WHERE l.sale_line_id=$1 AND m.product_id=$2 AND m.state NOT IN ('done','cancel')",
                 &[&line.ids()[0], &product],
             ).await.unwrap()[0].get(0);
-            let picking=env.records("stock.picking").unwrap().browse([id]).unwrap();
-            let location=many2one(&mut tx,&picking,"location_id").await.unwrap();
-            apply_quant_changes(&mut tx,&[QuantChange::new(
-                QuantKey::new(world.company,product,location),Decimal::from(quantity),Decimal::ZERO
-            )]).await.unwrap();
-            act(&mut tx,&picking,"action_assign").await.unwrap();
-            act(&mut tx,&picking,"button_validate").await.unwrap();
+            let picking = env.records("stock.picking").unwrap().browse([id]).unwrap();
+            let location = many2one(&mut tx, &picking, "location_id").await.unwrap();
+            apply_quant_changes(
+                &mut tx,
+                &[QuantChange::new(
+                    QuantKey::new(world.company, product, location),
+                    Decimal::from(quantity),
+                    Decimal::ZERO,
+                )],
+            )
+            .await
+            .unwrap();
+            act(&mut tx, &picking, "action_assign").await.unwrap();
+            act(&mut tx, &picking, "button_validate").await.unwrap();
             shipments.push(picking);
         }
         let count = |n: i64| Cell::Decimal(Decimal::from(n));
-        assert_eq!(line.cell(&mut tx,"qty_delivered").await.unwrap(),count(3));
-        for (picking, billable) in shipments.into_iter().zip([3,0]) {
-            let Value::Map(action) = picking.call::<(),Value>(&mut tx,"action_return",()).await.unwrap() else {
+        assert_eq!(line.cell(&mut tx, "qty_delivered").await.unwrap(), count(3));
+        for (picking, billable) in shipments.into_iter().zip([3, 0]) {
+            let Value::Map(action) = picking
+                .call::<(), Value>(&mut tx, "action_return", ())
+                .await
+                .unwrap()
+            else {
                 panic!("return action")
             };
-            let Value::Int(id) = action["res_id"] else { panic!("return id") };
+            let Value::Int(id) = action["res_id"] else {
+                panic!("return id")
+            };
             let returned = picking.browse([id]).unwrap();
-            for step in ["action_return_all","action_assign","button_validate"] {
-                act(&mut tx,&returned,step).await.unwrap();
+            for step in ["action_return_all", "action_assign", "button_validate"] {
+                act(&mut tx, &returned, step).await.unwrap();
             }
-            assert_eq!(line.cell(&mut tx,"qty_to_invoice").await.unwrap(),count(billable));
-            assert!(act(&mut tx,&returned,"button_validate").await.is_err());
+            assert_eq!(
+                line.cell(&mut tx, "qty_to_invoice").await.unwrap(),
+                count(billable)
+            );
+            assert!(act(&mut tx, &returned, "button_validate").await.is_err());
         }
-        assert_eq!(line.cell(&mut tx,"qty_delivered").await.unwrap(),count(0));
+        assert_eq!(line.cell(&mut tx, "qty_delivered").await.unwrap(), count(0));
         tx.rollback().await.unwrap();
         db.cleanup().await.unwrap();
     });
@@ -3237,7 +3266,7 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
         let env = tx.env().with_company(world.company).unwrap();
         let salesperson = user(&mut tx, "uneven-package", "group_sale_salesman").await;
         super::lines::invoice_chart(&mut tx, &env, world.company).await;
-        let (keyboard,mouse,set) = desk_set(&mut tx,&env,world.company).await;
+        let (keyboard, mouse, set) = desk_set(&mut tx, &env, world.company).await;
         let sku = set.ids()[0];
         for policy in ["order", "delivery"] {
             write(

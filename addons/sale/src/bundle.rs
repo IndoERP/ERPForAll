@@ -522,12 +522,21 @@ fn remaining(
     stock: &BTreeMap<i64, (Decimal, Decimal)>,
     billed: &BTreeMap<i64, Decimal>,
 ) -> Result<Vec<Decimal>> {
-    let mut packs = if policy == "delivery" { Decimal::MAX } else { ordered };
+    let mut packs = if policy == "delivery" {
+        Decimal::MAX
+    } else {
+        ordered
+    };
     let whole = data.returns == "whole";
     let mut returned_sets = Decimal::MAX;
     for p in &data.parts {
         let (sent, returned) = stock.get(&p.slot).copied().unwrap_or_default();
-        let sets = |units: Decimal| units.checked_div(p.qty).map(|q| q.floor()).ok_or_else(overflow);
+        let sets = |units: Decimal| {
+            units
+                .checked_div(p.qty)
+                .map(|q| q.floor())
+                .ok_or_else(overflow)
+        };
         if policy == "delivery" {
             packs = packs.min(sets(sent)?);
         }
@@ -693,12 +702,18 @@ mod tests {
         let d = Decimal::from;
         let mut demo = kit();
         demo.returns = "whole".into();
-        let billed = BTreeMap::from([(1,d(1)),(2,d(2))]);
-        for policy in ["order","delivery"] {
-            let mut stock = BTreeMap::from([(1,(d(1),d(1))),(2,(d(2),d(1)))]);
-            assert_eq!(remaining(policy,d(1),&demo,&stock,&billed).unwrap(), [d(0),d(0)]);
-            stock.insert(2,(d(2),d(2)));
-            assert_eq!(remaining(policy,d(1),&demo,&stock,&billed).unwrap(), [d(-1),d(-2)]);
+        let billed = BTreeMap::from([(1, d(1)), (2, d(2))]);
+        for policy in ["order", "delivery"] {
+            let mut stock = BTreeMap::from([(1, (d(1), d(1))), (2, (d(2), d(1)))]);
+            assert_eq!(
+                remaining(policy, d(1), &demo, &stock, &billed).unwrap(),
+                [d(0), d(0)]
+            );
+            stock.insert(2, (d(2), d(2)));
+            assert_eq!(
+                remaining(policy, d(1), &demo, &stock, &billed).unwrap(),
+                [d(-1), d(-2)]
+            );
         }
     }
     #[test]
