@@ -181,7 +181,7 @@ precision, and Accounting resolves the journal, revenue account, receivable and 
 
 Delivered-policy billing uses the existing sale line's rounded `qty_to_invoice`. For direct
 shipments, the `sale_stock` completion hook refreshes `qty_delivered` in the line's sales unit
-from its private `sale.stock.delivery.move.link` and completed direct returns. It sets the
+from its private `sale.stock.delivery.move.link`, completed direct returns and what replaced them. It sets the
 source to `stock_move`, refuses manual edits on linked lines and notifies dependent stored
 fields in the same transaction. Existing linked transfers are refreshed when upgrading
 `sale_stock` to 1.1. A manual service line retains its normal delivery entry.
@@ -346,7 +346,8 @@ Inventory. `SPEC-SALEDEL` defines the acceptance cases.
 
 A confirmed, unlocked order keeps its transfers in line with its lines. What is ordered, less what is
 delivered (without returns) and what is on an open transfer, gets a transfer. A replacement made with
-**Exchange** on a return counts for the goods that came back, although `qty_delivered` leaves it out:
+**Exchange** on a return is such a transfer: `qty_delivered` counts it once it is done. A changed
+quantity never resizes it:
 
 - A new goods line and a raised quantity extend the open transfer of the line, in every step of a
   staged warehouse. When the line has none, or a step of it is finished, the save creates one further

@@ -490,11 +490,54 @@ fn a_replaced_return_is_not_sent_a_second_time() {
         // Two of the six units come back while four wait on the backorder.
         let returned = sale.take_back(first, 2).await;
         assert!(sale.missing().await, "nobody plans to send the two again");
+        assert_eq!(sale.delivered(sale.line).await, units(4));
         let replacement = sale.reverse(returned, "action_exchange").await;
+        let mut tx = sale.inventory().await;
+        let reversal = sale.record(&tx, "stock.picking", returned);
+        assert!(!flag(&mut tx, &reversal, "can_exchange").await);
+        let retry = reversal.call::<(), Value>(&mut tx, "action_exchange", ()).await.unwrap_err();
+        assert_eq!(retry.kind(), ErrorKind::Validation);
+        assert!(retry.message().contains("already replaced"), "{retry}");
+        assert_eq!(reversal.related(&mut tx, "return_ids").await.unwrap().ids(), [replacement]);
+        tx.commit().await.unwrap();
+        drop(tx);
         assert!(!sale.missing().await, "the open replacement sends them");
         sale.ship(replacement).await;
         assert!(!sale.missing().await);
-        assert_eq!(sale.delivered(sale.line).await, units(4));
+        assert_eq!(sale.delivered(sale.line).await, units(6));
+
+        // Before the upgrade an exchange only named its return, and the order still showed four.
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE stock_move SET backorder_root_move_id=NULL WHERE picking_id=$1",
+            &[&replacement],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE sale_order_line SET qty_delivered=4 WHERE id=$1",
+            &[&sale.line],
+        )
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            for (addon, name, version) in [
+                ("stock", "link_replacements_to_demand", "1.21"),
+                ("sale_stock", "count_replacements", "1.4"),
+            ] {
+                let from = erp_modules::migrations::parse_migration_folder_version(version).unwrap();
+                let step = erp_modules::MIGRATIONS
+                    .iter()
+                    .find(|step| step.addon() == addon && step.name() == name)
+                    .unwrap();
+                (step.run())(&mut tx, &from).await.unwrap();
+            }
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(sale.delivered(sale.line).await, units(6));
         sale.order_quantity(sale.line, 11).await.unwrap();
         assert_eq!(
             open(&sale.moves(sale.line).await),
@@ -521,6 +564,7 @@ fn a_replaced_return_is_not_sent_a_second_time() {
 
         // The replacement comes back too. Its own replacement counts until it is cancelled.
         let returned = sale.take_back(replacement, 2).await;
+        assert_eq!(sale.delivered(sale.line).await, units(9));
         assert!(sale.missing().await);
         let replacement = sale.reverse(returned, "action_exchange").await;
         assert!(!sale.missing().await);

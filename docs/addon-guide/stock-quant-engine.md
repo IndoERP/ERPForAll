@@ -399,9 +399,14 @@ lines in the physical product unit, before the normal quant engine updates the s
 validation savepoint rolls the guard and stock changes back together. The completed source and
 the linked movements must be readable in the caller's company scope.
 
-`action_exchange` creates a linked replacement transfer using the actual quantities on a return
-and runs the usual confirm and assign actions. Its moves have their own stock reservations and
-keep the replacement separate from the reversal of the original stock flows.
+`action_exchange` creates a replacement transfer for the quantities on a return that no earlier
+exchange of it covers, and runs the usual confirm and assign actions. When nothing is left it
+refuses the request. The form shows the button while `can_exchange` is set. Several
+exchanges together never complete more than the return moved. The moves have their own stock
+reservations and no link to the returned moves. They name the first move of the demand as
+`backorder_root_move_id`, as a backorder does, and so do the moves of a returned return. The order
+that sent the goods first therefore counts them as delivered or received again. Inventory 1.22 adds
+this link to earlier transfers.
 
 <a id="not-yet"></a>
 ## Not yet available

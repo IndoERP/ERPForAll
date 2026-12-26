@@ -817,25 +817,25 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
         let _: () = replacement.call(&mut tx, "do_unreserve", ()).await.unwrap();
         set_demand(&mut tx, &moves[0], 1).await;
         finish(&mut tx, &replacement).await;
-        assert_eq!(received(&mut tx, &ten).await, Cell::Decimal(8.into()));
+        assert_eq!(received(&mut tx, &ten).await, Cell::Decimal(9.into()));
+        assert_eq!(received(&mut tx, &five).await, Cell::Decimal(5.into()));
         assert!(missing(&mut tx, &po).await);
         let _: () = po.call(&mut tx, "action_create_receipt", ()).await.unwrap();
         assert!(!missing(&mut tx, &po).await);
-        assert!(open(&line_moves(&mut tx, &ten).await).is_empty());
-        assert_eq!(open(&line_moves(&mut tx, &five).await), [Decimal::from(1)]);
+        assert_eq!(open(&line_moves(&mut tx, &ten).await), [Decimal::from(1)]);
+        assert!(open(&line_moves(&mut tx, &five).await).is_empty());
 
         // The vendor agrees to two more units of the first line.
         set_ordered(&mut tx, &ten, 12).await.unwrap();
-        assert_eq!(open(&line_moves(&mut tx, &ten).await), [Decimal::from(2)]);
+        assert_eq!(open(&line_moves(&mut tx, &ten).await), [Decimal::from(3)]);
 
-        // Everything went back and was replaced, then the order counts in dozens.
+        // Count the order in dozens while its replacement is on the way.
         let (line, receipt) = confirm_order(&mut tx, &fx, 12).await;
         finish(&mut tx, &receipt).await;
         let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
         set_demand(&mut tx, &moves[0], 12).await;
         finish(&mut tx, &returned).await;
         let (replacement, _) = reverse(&mut tx, &returned, "action_exchange").await;
-        finish(&mut tx, &replacement).await;
         line.write(
             &mut tx,
             RawVals::new()
@@ -846,6 +846,8 @@ fn a_replaced_vendor_return_is_not_received_a_second_time() {
         .unwrap();
         let po = line.related(&mut tx, "order_id").await.unwrap();
         assert!(!missing(&mut tx, &po).await);
+        finish(&mut tx, &replacement).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(1.into()));
         assert!(open(&line_moves(&mut tx, &line).await).is_empty());
         set_ordered(&mut tx, &line, 2).await.unwrap();
         assert_eq!(open(&line_moves(&mut tx, &line).await), [Decimal::from(1)]);

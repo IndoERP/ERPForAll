@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Delivered Sales quantities come from the private direct-shipment association.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_sale::SaleOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
-use erp_addon_stock::trade_steps::REPLACED;
 use erp_sdk::Operation;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -33,8 +32,9 @@ async fn linked(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<i64>> {
         .collect()
 }
 
-/// Per delivered line slot of the lines `$1`: the units shipped (`gross`), returned, and `planned`,
-/// which are on open transfers or replace returned ones, all in the line's unit or the component's own.
+/// Per delivered line slot of the lines `$1`: the units shipped (`gross`), those that came back and
+/// were not replaced (`returned`), and those `planned` on open transfers, all in the line's unit or
+/// the component's own.
 fn slots_cte() -> Result<String> {
     let convert =
         erp_addon_uom::stock::product_quantity_sql("qty", "source_factor", "dest_factor", "digits")
@@ -69,9 +69,10 @@ fn slots_cte() -> Result<String> {
              JOIN stock_location src ON src.id=m.location_id
              JOIN stock_location dst ON dst.id=m.location_dest_id
              CROSS JOIN LATERAL (
-                 SELECT CASE WHEN m.state='done' THEN m.quantity ELSE m.product_uom_qty END AS qty,
-                        CASE WHEN m.id<>s.shipment THEN -1 WHEN m.state='done' THEN 1 ELSE 0 END AS sign
-                 UNION ALL SELECT {REPLACED},0 WHERE m.id<>s.shipment
+                 SELECT CASE WHEN m.state<>'done' THEN m.product_uom_qty
+                             WHEN m.id=s.shipment AND p.return_id IS NOT NULL THEN -m.quantity
+                             ELSE m.quantity END AS qty,
+                        CASE WHEN m.state<>'done' THEN 0 WHEN p.return_id IS NULL THEN 1 ELSE -1 END AS sign
              ) part
              WHERE (m.id=s.shipment AND src.usage='internal' AND dst.usage='customer')
                 OR (m.origin_returned_move_id=s.shipment AND p.return_id=s.transfer
@@ -109,7 +110,7 @@ pub(super) struct Coverage {
     /// The first move of the slot; later demand is linked to it.
     pub(super) root: i64,
     pub(super) product: i64,
-    /// Shipped less returned, plus what replaces returned goods or is planned on open transfers.
+    /// Shipped less returned, plus what is planned on open transfers.
     pub(super) quantity: Decimal,
 }
 
@@ -263,6 +264,24 @@ async fn lock_lines(tx: &mut Transaction, ids: &[i64]) -> Result<()> {
     Ok(())
 }
 
+/// Store the delivered quantity of the linked lines `ids`; returns those that changed.
+async fn store_delivered(tx: &mut Transaction, ids: &[i64]) -> Result<BTreeSet<i64>> {
+    tx.query(
+        &format!(
+            "UPDATE sale_order_line l SET qty_delivered=v.delivered, qty_delivered_method='stock_move'
+             FROM ({}) v
+             WHERE l.id=v.id AND (l.qty_delivered,l.qty_delivered_method) IS DISTINCT FROM (v.delivered,'stock_move')
+             RETURNING l.id",
+            quantity_query()?
+        ),
+        &[&ids],
+    )
+    .await?
+    .iter()
+    .map(|row| row.try_get(0).map_err(decode))
+    .collect()
+}
+
 pub(super) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()> {
     if lines.is_empty() {
         return Ok(());
@@ -276,13 +295,6 @@ pub(super) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
         "UPDATE sale_order_line SET write_date=write_date WHERE id=ANY($1) AND bundle_snapshot IS NOT NULL",
         &[&ids],
     ).await?;
-    let projection = quantity_query()?;
-    let update = format!(
-        "UPDATE sale_order_line l SET qty_delivered=v.delivered, qty_delivered_method='stock_move'
-         FROM ({projection}) v
-         WHERE l.id=v.id AND (l.qty_delivered,l.qty_delivered_method) IS DISTINCT FROM (v.delivered,'stock_move')
-         RETURNING l.id"
-    );
     let check = format!(
         "{} SELECT f.id FROM fulfilled f JOIN sale_order_line l ON l.id=f.id
         WHERE l.bundle_snapshot->>'returns'='whole'
@@ -295,16 +307,14 @@ pub(super) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
             "Move prepacked SKUs in whole units and return complete packages with each component in its original quantity.",
         ));
     }
-    let changed = tx.query(&update, &[&ids]).await?;
+    let mut changed = store_delivered(tx, &ids).await?;
     // A component return may leave the same number of complete kits while changing the amount to credit.
-    let changed = changed.into_iter().chain(tx.query(
+    for row in tx.query(
         "SELECT DISTINCT sale_line_id FROM sale_stock_delivery_move_link WHERE sale_line_id=ANY($1) AND bundle_slot IS NOT NULL",
         &[&ids],
-    ).await?).collect::<Vec<_>>();
-    let changed = changed
-        .iter()
-        .map(|row| row.try_get(0).map_err(decode))
-        .collect::<Result<std::collections::BTreeSet<i64>>>()?;
+    ).await? {
+        changed.insert(row.try_get(0).map_err(decode)?);
+    }
     if !changed.is_empty() {
         lines
             .browse(changed)?
@@ -536,7 +546,7 @@ impl OutboundCompletion {
              JOIN stock_move m ON m.id=item.move_id AND m.company_id=item.company_id
              LEFT JOIN stock_move returned ON returned.id=m.origin_returned_move_id AND returned.company_id=m.company_id
              JOIN sale_stock_delivery_move_link link ON link.company_id=m.company_id
-                 AND link.move_id=COALESCE(returned.backorder_root_move_id,returned.id,m.backorder_root_move_id,m.id)
+                 AND link.move_id=COALESCE(m.backorder_root_move_id,returned.backorder_root_move_id,returned.id,m.id)
              WHERE item.id=ANY($1) AND item.membership='done' ORDER BY link.sale_line_id",
                 &[&records.ids()],
             )
@@ -571,4 +581,33 @@ async fn backfill_delivered(tx: &mut Transaction, _from: &SemverVersion) -> Resu
         refresh(tx, &lines.browse(ids)?).await?;
         cursor = last;
     }
+}
+
+/// Goods that replace returned ones count as delivered since 1.5. No order is refused here for how
+/// its packages came back.
+#[erp_sdk::migration(addon="sale_stock",version="1.5",stage=post)]
+async fn count_replacements(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    tx.flush().await?;
+    let ids = tx
+        .query(
+            "SELECT DISTINCT link.sale_line_id FROM sale_stock_delivery_move_link link
+             JOIN stock_move m ON m.id=link.move_id OR m.backorder_root_move_id=link.move_id
+             JOIN stock_move returned ON returned.origin_returned_move_id=m.id AND returned.state='done'
+             ORDER BY link.sale_line_id",
+            &[],
+        )
+        .await?
+        .iter()
+        .map(|row| row.try_get(0).map_err(decode))
+        .collect::<Result<Vec<i64>>>()?;
+    let lines = tx.env().records("sale.order.line")?;
+    for batch in ids.chunks(512) {
+        store_delivered(tx, batch).await?;
+        lines
+            .browse(batch.iter().copied())?
+            .modified_external(tx, &["qty_delivered", "qty_delivered_method"])
+            .await?;
+        tx.flush().await?;
+    }
+    Ok(())
 }
