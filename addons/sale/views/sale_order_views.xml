@@ -413,6 +413,7 @@ The total with taxes and
   </record>
   <menuitem id="menu_account_orders_billing" name="Sales Orders" parent="account.menu_finance_receivables"
             action="action_orders_billing" groups="account.group_account_user" sequence="12"/>
+  <record id="menu_account_orders_billing" model="ir.ui.menu"><field name="web_icon">lucide:clipboard-list</field></record>
 
   <record id="action_invoice_selected_orders" model="ir.actions.server">
     <field name="name">Create Combined Invoice</field>
