@@ -321,6 +321,14 @@ impl EmployeePay {
                 "leave_hours".into(),
                 Value::str(self.ctx.leave_hours.to_string()),
             ),
+            (
+                "unpaid_leave_hours".into(),
+                Value::str(self.ctx.unpaid_leave_hours.to_string()),
+            ),
+            (
+                "scheduled_hours".into(),
+                Value::str(self.ctx.scheduled_hours.to_string()),
+            ),
         ])))
     }
 }
@@ -601,6 +609,7 @@ async fn load_contracts(
         ctx.leave_hours = row.try_get(3).map_err(err)?;
         ctx.scheduled_hours = row.try_get(5).map_err(err)?;
         ctx.scheduled_days = Decimal::from(row.try_get::<_, i64>(6).map_err(err)?);
+        ctx.unpaid_leave_hours = row.try_get(7).map_err(err)?;
     }
     if !forgotten.is_empty() {
         let who = json!([
@@ -1121,7 +1130,7 @@ async fn persist(
             .get(&p.employee)
             .ok_or_else(|| Error::validation("An employee in the payroll is inaccessible."))?;
         let label = format!("{} · {name}", text(header, "name")?);
-        let snapshot = json!({"contract_values":p.ctx.contract_values.iter().map(|(k,v)|(k,v.to_string())).collect::<BTreeMap<_,_>>(),"monthly_wage":p.monthly.to_string(),"period_wage":p.ctx.wage.to_string(),"scheduled_hours":p.ctx.scheduled_hours.to_string(),"scheduled_days":p.ctx.scheduled_days.to_string(),"worked_hours":p.ctx.worked_hours.to_string(),"worked_days":p.ctx.worked_days.to_string(),"leave_hours":p.ctx.leave_hours.to_string(),"inputs":p.ctx.inputs.iter().map(|(k,v)|(k,v.to_string())).collect::<BTreeMap<_,_>>()});
+        let snapshot = json!({"contract_values":p.ctx.contract_values.iter().map(|(k,v)|(k,v.to_string())).collect::<BTreeMap<_,_>>(),"monthly_wage":p.monthly.to_string(),"period_wage":p.ctx.wage.to_string(),"scheduled_hours":p.ctx.scheduled_hours.to_string(),"scheduled_days":p.ctx.scheduled_days.to_string(),"worked_hours":p.ctx.worked_hours.to_string(),"worked_days":p.ctx.worked_days.to_string(),"leave_hours":p.ctx.leave_hours.to_string(),"unpaid_leave_hours":p.ctx.unpaid_leave_hours.to_string(),"inputs":p.ctx.inputs.iter().map(|(k,v)|(k,v.to_string())).collect::<BTreeMap<_,_>>()});
         slip_rows.push(
             RawVals::new()
                 .set_cell("name", Cell::Str(label.into()))

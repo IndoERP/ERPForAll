@@ -244,6 +244,7 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     a_new_contract_stays_on_the_payroll(tx, &office).await;
     a_late_joiner_gets_a_regular_batch_of_their_own(tx, &office).await;
     a_running_shift_does_not_stop_the_payroll(tx, &office).await;
+    only_unpaid_leave_lowers_the_pay(tx, &office).await;
     a_line_outside_net_pay_keeps_its_fraction(tx, &office, &colleague).await;
     a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
     the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
@@ -570,6 +571,57 @@ async fn a_running_shift_does_not_stop_the_payroll(tx: &mut Transaction, office:
     .await
     .unwrap();
     tx.invalidate_all().await.unwrap();
+}
+
+/// March 2026 has 22 office days. Two unpaid days take 2/22 off the wage with the rule in
+/// docs/payroll.md; three days of paid leave take off nothing.
+async fn only_unpaid_leave_lowers_the_pay(tx: &mut Transaction, office: &Office) {
+    let schedule: i64 = tx
+        .query(
+            "SELECT res_id::int8 FROM ir_model_data WHERE module='hr_leave' AND name='office_schedule'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let vals = named("On leave", office.company).set_cell("work_schedule_id", Cell::Id(schedule));
+    let person = create(tx, "hr.employee", vals).await;
+    office
+        .contract(tx, &person, day(3, 1), Some(day(3, 31)), 4_400_000)
+        .await;
+    for (name, unpaid, first, last) in [
+        ("Unpaid", true, "2026-03-02", "2026-03-03"),
+        ("Annual", false, "2026-03-04", "2026-03-06"),
+    ] {
+        let vals = named(name, office.company).set_cell("unpaid", Cell::Bool(unpaid));
+        let kind = create(tx, "hr.leave.type", vals).await.int().unwrap();
+        tx.flush().await.unwrap();
+        tx.execute(
+            &format!(
+                "WITH request AS (INSERT INTO hr_leave_request\
+                     (name,company_id,employee_id,type_id,unit,start_on,end_on,state) \
+                     VALUES ('Leave',$1,$2,$3,'day','{first}','{last}','approved') RETURNING id) \
+                 INSERT INTO hr_leave_slot(request_id,day,start_at,end_at) \
+                 SELECT r.id,d::date,d+s*interval '1 hour',d+(s+4)*interval '1 hour' \
+                 FROM request r, generate_series('{first}'::timestamp,'{last}','1 day') d, \
+                      (VALUES (1),(6)) slot(s)"
+            ),
+            &[&office.company, &person.int().unwrap(), &kind],
+        )
+        .await
+        .unwrap();
+    }
+    let formula = r#"if run_kind ~= "regular" or money.cmp(unpaid_leave_hours, "0") == 0 then return "0" end
+return money.div(money.mul(wage, money.sub("0", unpaid_leave_hours)), scheduled_hours)"#;
+    let vals = RawVals::new()
+        .set_cell("effective_from", Cell::Date(day(3, 1)))
+        .set_cell("effective_to", Cell::Date(day(3, 31)))
+        .set_cell("formula", Cell::Str(formula.into()));
+    let (company, structure) = (office.company, office.structure);
+    rule(tx, company, structure, "UNPAID", "luau", vals).await;
+    let march = office.batch(tx, "regular", day(3, 1), day(3, 31)).await;
+    compute(tx, &march).await;
+    assert_eq!(paid(tx, &march, &person).await, [Decimal::from(4_000_000)]);
 }
 
 /// Only what goes into net pay is rounded to whole rupiah. An entry of 2.5 hours stays 2.5 for the

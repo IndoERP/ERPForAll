@@ -60,7 +60,16 @@ In a sample context, enter money as exact decimal strings.
 {"inputs":{"PROJECT_FEE":"1000000"},"parameters":{"payroll.project_bonus_rate":"0.025"}}
 ```
 
-The result before currency rounding is 25000. The same sandbox provides `wage`, `net_so_far`, `scheduled_hours`, `scheduled_days`, `worked_hours`, `worked_days`, `leave_hours`, `date_from`, `date_to`, `run_kind`, `results` and `categories`. `scheduled_hours` and `scheduled_days` come from the weekly working schedule without the public holidays. On a date with shifts in **Shift Schedule** the shifts count instead of the weekly pattern, as they do for leave. Contract-specific numeric terms, such as a position allowance or an hourly rate, are set under **Contract payroll values** on the employee contract. A formula reads them by code, for example `contract_values.ROLE_RATE`. Each computed payslip freezes the values from its matching contract version. Use `money.add`, `sub`, `mul`, `div`, `cmp` and `round` in the `money` namespace. A returned decimal string preserves the exact amount through currency rounding.
+The result before currency rounding is 25000. The same sandbox provides `wage`, `net_so_far`, `scheduled_hours`, `scheduled_days`, `worked_hours`, `worked_days`, `leave_hours`, `unpaid_leave_hours`, `date_from`, `date_to`, `run_kind`, `results` and `categories`. `scheduled_hours` and `scheduled_days` come from the weekly working schedule without the public holidays. On a date with shifts in **Shift Schedule** the shifts count instead of the weekly pattern, as they do for leave. Contract-specific numeric terms, such as a position allowance or an hourly rate, are set under **Contract payroll values** on the employee contract. A formula reads them by code, for example `contract_values.ROLE_RATE`. Each computed payslip freezes the values from its matching contract version. Use `money.add`, `sub`, `mul`, `div`, `cmp` and `round` in the `money` namespace. A returned decimal string preserves the exact amount through currency rounding.
+
+`leave_hours` counts all approved leave. `unpaid_leave_hours` counts only the leave types marked as **Unpaid** in **Leave → Leave types**, without the days that are a holiday. The core rules pay the contract wage in full, so add a rule to the structure that deducts unpaid leave. The employee needs a working schedule for it.
+
+```lua
+if run_kind ~= "regular" or money.cmp(unpaid_leave_hours, "0") == 0 then return "0" end
+return money.div(money.mul(wage, money.sub("0", unpaid_leave_hours)), scheduled_hours)
+```
+
+With a wage of 4,400,000, 176 scheduled hours and 16 unpaid hours this takes off 400,000. The Indonesian salary rules contain the deduction already.
 
 Use **Compute payslips** to run synchronously or select draft batches and use **Compute draft payroll batches** to queue the same operation for the job worker. Open a slip from its batch or the employee form. Payroll staff can inspect the saved contract and input context and the calculation captured for each line. Return a computed batch to draft to change it. Approval freezes its result. For a later correction create an adjustment batch for the same dates and add one input, positive or negative, for each employee to correct.
 

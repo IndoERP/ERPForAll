@@ -853,6 +853,86 @@ async fn check_standalone() {
         .unwrap();
     assert_eq!(batch.related(&mut tx, "slip_ids").await.unwrap().len(), 1);
     verify_departure(&mut tx, company, structure.int().unwrap()).await;
+    verify_unpaid_leave(&mut tx, company, structure.int().unwrap()).await;
+}
+
+/// March 2026 has 22 office days of 8 hours. Two unpaid days take 2/22 off the basic wage and off
+/// the taxable gross.
+async fn verify_unpaid_leave(tx: &mut Transaction, company: i64, structure: i64) {
+    let day = |month, day| Cell::Date(Date::from_ymd(2026, month, day).unwrap());
+    tx.flush().await.unwrap();
+    let ids = tx
+        .query(
+            "SELECT s.res_id::int8,t.res_id::int8 FROM ir_model_data s, ir_model_data t \
+             WHERE s.module='hr_leave' AND s.name='office_schedule' \
+             AND t.module='hr_leave' AND t.name='type_unpaid'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (schedule, unpaid): (i64, i64) = (ids[0].get(0), ids[0].get(1));
+    let person = create(
+        tx,
+        "hr.employee",
+        named("On unpaid leave", company).set_cell("work_schedule_id", Cell::Id(schedule)),
+    )
+    .await
+    .int()
+    .unwrap();
+    create(
+        tx,
+        "hr.employee.version",
+        RawVals::new()
+            .set_cell("name", Cell::Str("On unpaid leave".into()))
+            .set_cell("employee_id", Cell::Id(person))
+            .set_cell("date_start", day(1, 1))
+            .set_cell("payroll_structure_id", Cell::Id(structure))
+            .set_cell("id_tax_recipient", Cell::Str("employee".into()))
+            .set_cell("id_ptkp", Cell::Str("K/0".into()))
+            .set_cell("id_jkk_risk", Cell::Str("none".into()))
+            .set_cell("wage", Cell::Decimal(Decimal::from(8_800_000))),
+    )
+    .await;
+    tx.flush().await.unwrap();
+    tx.execute(
+        "WITH request AS (INSERT INTO hr_leave_request\
+             (name,company_id,employee_id,type_id,unit,start_on,end_on,state) \
+             VALUES ('Leave',$1,$2,$3,'day','2026-03-02','2026-03-03','approved') RETURNING id) \
+         INSERT INTO hr_leave_slot(request_id,day,start_at,end_at) \
+         SELECT r.id,d::date,d+s*interval '1 hour',d+(s+4)*interval '1 hour' \
+         FROM request r, generate_series('2026-03-02'::timestamp,'2026-03-03','1 day') d, \
+              (VALUES (1),(6)) slot(s)",
+        &[&company, &person, &unpaid],
+    )
+    .await
+    .unwrap();
+    let batch = create(
+        tx,
+        "hr.payslip.run",
+        named("March with unpaid leave", company)
+            .set_cell("date_from", day(3, 1))
+            .set_cell("date_to", day(3, 31))
+            .set_commands(
+                "employee_ids",
+                [Command::Set(vec![RecId::from_real(person).unwrap()])],
+            ),
+    )
+    .await;
+    batch.call::<_, ()>(tx, "action_compute", ()).await.unwrap();
+    let slips = batch.related(tx, "slip_ids").await.unwrap();
+    let lines = slips.related(tx, "line_ids").await.unwrap();
+    let mut seen = 0;
+    for line in lines.read(tx, &["code", "amount"]).await.unwrap() {
+        let Some(Value::Str(code)) = line.get("code") else {
+            panic!("missing code")
+        };
+        if ["ID_BASIC", "ID_TAX_GROSS"].contains(&code.as_ref()) {
+            let expected = Value::Decimal(Decimal::from(8_000_000));
+            assert_eq!(line.get("amount"), Some(&expected), "{code}");
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 2);
 }
 
 /// June is the last tax month of an employee who leaves on 30 June, without a separate end of
