@@ -241,16 +241,17 @@ async fn ready(
 ) -> Result<bool> {
     let source = order.as_records();
     tx.flush().await?;
-    // Exclude only the signature being taken and audit stamps it updates. Every
-    // commercial field, line, linked tax and sent/draft state belongs to the review.
+    // Exclude only the signature being taken, the sent/draft state and the audit stamps they
+    // update: sending an approved offer unchanged keeps its approval, and the portal itself
+    // requires a sent quotation. Every commercial field, line and linked tax belongs to the review.
     let rows = tx.query(
         "SELECT o.name, c.name, c.id, o.partner_id,
               encode(sha256(convert_to(jsonb_build_array(
-                to_jsonb(o) - ARRAY['signed_by','signed_on','write_date','write_uid'], lines.body
+                to_jsonb(o) - ARRAY['signed_by','signed_on','state','write_date','write_uid'], lines.body
               )::text,'UTF8')),'hex'), lines.discount::text
          FROM sale_order o JOIN res_currency c ON c.id=o.currency_id
          CROSS JOIN LATERAL (
-             SELECT jsonb_agg(jsonb_build_array(to_jsonb(l),
+             SELECT jsonb_agg(jsonb_build_array(to_jsonb(l) - ARRAY['state','write_date','write_uid'],
                   (SELECT jsonb_agg(to_jsonb(t) ORDER BY t.id) FROM account_tax_sale_order_line_rel a
                    JOIN account_tax t ON t.id=a.account_tax_id WHERE a.sale_order_line_id=l.id))
                   ORDER BY l.id) AS body,

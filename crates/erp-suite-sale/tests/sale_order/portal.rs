@@ -248,7 +248,11 @@ fn quotation_workflow(automatic: bool) {
         let reviewer = user(&mut setup, "reviewer", "group_sale_manager").await;
         let service = lines::product(&mut setup, "Consultation", "service", "order").await;
         let mut quotes = Vec::new();
-        for discount in if automatic { [11, 10] } else { [9, 10] } {
+        for discount in if automatic {
+            vec![11, 10]
+        } else {
+            vec![9, 10, 10]
+        } {
             let quote = order(
                 &mut setup,
                 &buyer,
@@ -269,9 +273,12 @@ fn quotation_workflow(automatic: bool) {
             )
             .await
             .unwrap();
-            act(&mut setup, &quote, "action_quotation_sent")
-                .await
-                .unwrap();
+            // The third quotation is reviewed as a draft and sent afterwards.
+            if quotes.len() < 2 {
+                act(&mut setup, &quote, "action_quotation_sent")
+                    .await
+                    .unwrap();
+            }
             quotes.push(quote.int().unwrap());
         }
         let ordinary = quotes[0];
@@ -445,6 +452,54 @@ fn quotation_workflow(automatic: bool) {
         );
         assert_eq!(tx.query("SELECT id FROM ir_approval_request WHERE target_model='sale.order' AND state='executed'
             AND document_id=$1 AND requester_id=$2",&[&guarded,&seller]).await.unwrap().len(),1);
+        tx.rollback().await.unwrap();
+        drop(tx);
+
+        // Sending the approved offer does not change it, and the customer signs only a sent one.
+        let draft = quotes[2];
+        let offer = |tx: &Transaction| {
+            tx.env()
+                .records("sale.order")
+                .unwrap()
+                .browse([draft])
+                .unwrap()
+        };
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        act(&mut tx, &quote, "action_confirm").await.unwrap();
+        assert_eq!(text(&mut tx, &quote, "state").await, "draft");
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(reviewer).await;
+        let quote = offer(&tx);
+        erp_addon_approvals::documents::decide(&mut tx, &quote, true, "")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        act(&mut tx, &quote, "action_quotation_sent").await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(customer).await;
+        accept(&mut tx, draft).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = start(seller).await;
+        let quote = offer(&tx);
+        assert_eq!(text(&mut tx, &quote, "state").await, "sale");
+        assert_eq!(
+            tx.query(
+                "SELECT id FROM ir_approval_request WHERE target_model='sale.order'
+                   AND state='executed' AND document_id=$1 AND requester_id=$2",
+                &[&draft, &seller]
+            )
+            .await
+            .unwrap()
+            .len(),
+            1
+        );
         tx.rollback().await.unwrap();
         drop(tx);
         db.cleanup().await.unwrap();

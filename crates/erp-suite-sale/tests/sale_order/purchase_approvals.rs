@@ -614,6 +614,7 @@ async fn rejected_and_stale_documents(people: &Buyers, orm: &Orm) {
 }
 
 /// Nobody signs twice, so a signature must not use up the only reviewer of a later step.
+/// Sending the unchanged RFQ keeps its review.
 async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
     let revision = people
         .publish_steps(
@@ -642,6 +643,15 @@ async fn orders_in_a_two_step_workflow(people: &Buyers, orm: &Orm) {
     tx.rollback().await.unwrap();
     drop(tx);
     people.sign(orm, people.manager, id, true).await;
+    let mut tx = people.start(orm, people.buyer).await;
+    let source = order(&tx, id);
+    source
+        .call::<_, ()>(&mut tx, "_mark_rfqs_as_sent", ())
+        .await
+        .unwrap();
+    assert_eq!(source.cell(&mut tx, "state").await.unwrap(), text("sent"));
+    tx.commit().await.unwrap();
+    drop(tx);
     people.sign(orm, people.finance, id, false).await;
     people.confirm(orm, people.buyer, id, "purchase").await;
     people.verify(orm, id, 2).await;
