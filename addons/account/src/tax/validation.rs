@@ -70,8 +70,9 @@ pub(crate) async fn check_inventory_accounts(
         return Ok(());
     }
     tx.flush().await?;
-    if !tx.query(
-        "SELECT 1 FROM account_tax_repartition_line r
+    if !tx
+        .query(
+            "SELECT 1 FROM account_tax_repartition_line r
          JOIN account_tax t ON t.id=r.tax_id AND t.capitalize_stock_tax
          JOIN account_account a ON a.id=r.account_id
          JOIN res_company c ON c.id=t.company_id
@@ -82,8 +83,11 @@ pub(crate) async fn check_inventory_accounts(
              JOIN res_company owner ON owner.id=l.res_company_id
              WHERE l.account_account_id=a.id AND c.parent_path LIKE owner.parent_path || '%'))
          LIMIT 1",
-        &[&taxes, &accounts],
-    ).await?.is_empty() {
+            &[&taxes, &accounts],
+        )
+        .await?
+        .is_empty()
+    {
         return Err(Error::validation(
             "A fully non-recoverable tax included in inventory cost needs a blank account or an expense account available to the tax company on both distributions.",
         ));

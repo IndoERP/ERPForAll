@@ -1565,38 +1565,97 @@ fn unvalued_transfer_with_no_move_price_uses_the_company_product_cost() {
 fn whole_currency_freight_can_add_a_fraction_to_the_unit_price() {
     run(|| async {
         let (_db, orm) = installed(&["stock_landed_costs"], false).await;
-        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
         let company = xid(&mut tx, "base", "main_company").await;
         ensure_admin(&mut tx, company).await;
         let env = tx.env().with_company(company).unwrap();
-        env.records("res.company").unwrap().browse([company]).unwrap()
-            .related(&mut tx, "currency_id").await.unwrap()
-            .write(&mut tx, RawVals::new().set_cell("rounding", Cell::Decimal(Decimal::ONE))).await.unwrap();
+        env.records("res.company")
+            .unwrap()
+            .browse([company])
+            .unwrap()
+            .related(&mut tx, "currency_id")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("rounding", Cell::Decimal(Decimal::ONE)),
+            )
+            .await
+            .unwrap();
         let item = product(&mut tx, "Fasteners", true).await;
         let freight = product(&mut tx, "Freight", false).await;
         let transfer = priced_quantity(&mut tx, company, item, None, 45, 1_000_000).await;
-        transfer.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
-        let variant = env.records("product.product").unwrap().browse([item]).unwrap();
-        variant.write(&mut tx, RawVals::new().set_cell("standard_price", Cell::Decimal(45.into()))).await.unwrap();
+        transfer
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let variant = env
+            .records("product.product")
+            .unwrap()
+            .browse([item])
+            .unwrap();
+        variant
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("standard_price", Cell::Decimal(45.into())),
+            )
+            .await
+            .unwrap();
         let document = create(
             &mut tx,
             "stock.landed.cost",
             RawVals::new()
                 .set_cell("company_id", Cell::Id(company))
-                .set_commands("picking_ids", [Command::link(RecId::from_real(transfer.int().unwrap()).unwrap())])
-                .set_commands("cost_lines", [Command::Create(RawVals::new()
-                    .set_cell("name", text("Freight"))
-                    .set_cell("product_id", Cell::Id(freight))
-                    .set_cell("price_unit", Cell::Decimal(Decimal::ONE)))]),
-        ).await;
-        let error = document.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap_err();
+                .set_commands(
+                    "picking_ids",
+                    [Command::link(
+                        RecId::from_real(transfer.int().unwrap()).unwrap(),
+                    )],
+                )
+                .set_commands(
+                    "cost_lines",
+                    [Command::Create(
+                        RawVals::new()
+                            .set_cell("name", text("Freight"))
+                            .set_cell("product_id", Cell::Id(freight))
+                            .set_cell("price_unit", Cell::Decimal(Decimal::ONE)),
+                    )],
+                ),
+        )
+        .await;
+        let error = document
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap_err();
         assert!(error.message().contains("Product Price"), "{error}");
-        assert_eq!(document.cell(&mut tx, "state").await.unwrap(), text("draft"));
-        assert_eq!(variant.cell(&mut tx, "standard_price").await.unwrap(), Cell::Decimal(45.into()));
-        document.related(&mut tx, "cost_lines").await.unwrap()
-            .write(&mut tx, RawVals::new().set_cell("price_unit", Cell::Decimal(400_000.into()))).await.unwrap();
-        document.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        assert_eq!(
+            document.cell(&mut tx, "state").await.unwrap(),
+            text("draft")
+        );
+        assert_eq!(
+            variant.cell(&mut tx, "standard_price").await.unwrap(),
+            Cell::Decimal(45.into())
+        );
+        document
+            .related(&mut tx, "cost_lines")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("price_unit", Cell::Decimal(400_000.into())),
+            )
+            .await
+            .unwrap();
+        document
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
         assert_eq!(document.cell(&mut tx, "state").await.unwrap(), text("done"));
-        assert_eq!(variant.cell(&mut tx, "standard_price").await.unwrap(), Cell::Decimal(Decimal::new(454, 1)));
+        assert_eq!(
+            variant.cell(&mut tx, "standard_price").await.unwrap(),
+            Cell::Decimal(Decimal::new(454, 1))
+        );
     });
 }

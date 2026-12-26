@@ -33,8 +33,11 @@ pub(crate) async fn rule(cfg: &Records, tx: &mut Transaction) -> Result<Option<J
     let currency = company.related(tx, "currency_id").await?;
     let grid = Increment::new(amount(currency.cell(tx, "rounding").await?)?)?;
     let step = amount(rule.cell(tx, "rounding").await?)?.normalize();
-    if step <= Decimal::ZERO || step > Decimal::from(1_000_000_000_000i64)
-        || step.scale() > 12 || grid.quantize(step, RoundingMode::HalfAwayFromZero)? != step {
+    if step <= Decimal::ZERO
+        || step > Decimal::from(1_000_000_000_000i64)
+        || step.scale() > 12
+        || grid.quantize(step, RoundingMode::HalfAwayFromZero)? != step
+    {
         return Err(invalid(
             "Use a multiple of the currency increment within the supported POS tender range.",
         ));
@@ -75,7 +78,11 @@ fn rounded(rule: &J, total: Decimal) -> Result<Decimal> {
 }
 
 /// Round cumulative returns so that the last one reverses the remaining paid amount.
-pub(crate) fn adjustment(rule: &J, total: Decimal, previously_returned: Option<Decimal>) -> Result<Decimal> {
+pub(crate) fn adjustment(
+    rule: &J,
+    total: Decimal,
+    previously_returned: Option<Decimal>,
+) -> Result<Decimal> {
     let due = match previously_returned {
         Some(prior) => rounded(rule, add(prior, total)?)? - rounded(rule, prior)?,
         None => rounded(rule, total)?,
@@ -112,14 +119,7 @@ mod tests {
             assert_eq!(total + first + last, Decimal::from(expected));
             assert_eq!(first + last, adjustment(&rule, total, None)?);
         }
-        assert!(
-            adjustment(
-                &json!({"step":"100","method":"DOWN"}),
-                Decimal::ONE,
-                None
-            )
-            .is_err()
-        );
+        assert!(adjustment(&json!({"step":"100","method":"DOWN"}), Decimal::ONE, None).is_err());
         Ok(())
     }
 }

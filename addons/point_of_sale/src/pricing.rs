@@ -1014,7 +1014,11 @@ pub(crate) async fn quote(
             adjustment = crate::rounding::adjustment(&rule, total, None)?;
             // Keep a single account for the whole sale. Partial returns can round
             // in opposite directions and must cancel against the same account.
-            let field = if adjustment > Decimal::ZERO { "profit_account_id" } else { "loss_account_id" };
+            let field = if adjustment > Decimal::ZERO {
+                "profit_account_id"
+            } else {
+                "loss_account_id"
+            };
             rule["posting_account_id"] = rule[field].clone();
             q["cash_rounding"] = json!(adjustment.to_string());
         }

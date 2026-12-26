@@ -1153,21 +1153,39 @@ fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
         // Four small items come to 133.20. Returning three pays back the entire 100,
         // and the last item can still be returned. Both adjustments reverse one loss.
         one("product.pricelist.item", price)
-            .write(&mut tx, RawVals::new().set_cell("fixed_price", Cell::Decimal(n(30)))).await.unwrap();
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("fixed_price", Cell::Decimal(n(30))),
+            )
+            .await
+            .unwrap();
         let small = json!({"key":"small","lines":[{"key":"small","product_id":service,"qty":"4"}],
             "payments":[{"method_id":cash,"amount":"100"}]});
         let paid_small = call(&shift, &mut tx, "submit_v1", &small).await;
         let receipt = one("pos.order", paid_small["order_id"].as_i64().unwrap());
-        let line = receipt.related(&mut tx, "line_ids").await.unwrap().int().unwrap();
+        let line = receipt
+            .related(&mut tx, "line_ids")
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
         for (qty, returned) in [("3", -100), ("1", 0)] {
             let refund = json!({"key":format!("back-{qty}"), "session_id":shift_id,
                 "reason":"Changed plans","lines":[{"line_id":line,"qty":qty}],"refund_method_id":cash,"payments":[]});
             let credit = call(&receipt, &mut tx, "refund_v1", &refund).await;
-            assert_eq!(money(&credit["total"]) + money(&credit["cash_rounding"]), n(returned));
+            assert_eq!(
+                money(&credit["total"]) + money(&credit["cash_rounding"]),
+                n(returned)
+            );
             assert_eq!(credit, call(&receipt, &mut tx, "refund_v1", &refund).await);
         }
         one("product.pricelist.item", price)
-            .write(&mut tx, RawVals::new().set_cell("fixed_price", Cell::Decimal(n(12345)))).await.unwrap();
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("fixed_price", Cell::Decimal(n(12345))),
+            )
+            .await
+            .unwrap();
 
         let Value::Json(catalog) = shift
             .call::<_, Value>(&mut tx, "catalog_v1", ())
