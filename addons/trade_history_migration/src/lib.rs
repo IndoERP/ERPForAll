@@ -348,6 +348,12 @@ async fn require_single_purchase_alias(tx: &mut Transaction, order_id: i64) -> R
     Ok(())
 }
 
+fn goods_refusal() -> Error {
+    Error::validation(
+        "An order with goods can be restored only when it is a closed sale with its deliveries and invoices, or a purchase with its completed receipt. For a sales order that is still open, import a new order with only the quantity still to deliver, keep the old order number as its customer reference, and enter goods that are invoiced but not delivered and customer advances through the opening balances.",
+    )
+}
+
 async fn restore(
     tx: &mut Transaction,
     receipts: &Records,
@@ -366,7 +372,11 @@ async fn restore(
             ));
         }
     };
-    if matches!(route, Route::InvoicedSale | Route::FulfilledSale)
+    let sale_with_goods = matches!(route, Route::InvoicedSale | Route::FulfilledSale);
+    if sale_with_goods && (model, source_state) == ("sale.order", "sale") {
+        return Err(goods_refusal());
+    }
+    if sale_with_goods
         && (model != "sale.order"
             || source_state != "done"
             || !matches!(data.get("source_has_stock_moves"), Some(Value::Bool(true))))
@@ -387,9 +397,7 @@ async fn restore(
     if route == Route::Service
         && !matches!(data.get("source_has_stock_moves"), Some(Value::Bool(false)))
     {
-        return Err(Error::validation(
-            "Orders with stock history require physical replay.",
-        ));
+        return Err(goods_refusal());
     }
     let key = text(data, "external_id")?;
     let digest = text(data, "digest")?;
@@ -510,9 +518,7 @@ async fn restore(
         .iter()
         .any(|v| !matches!(v, Cell::Str(kind) if kind.as_ref() == "service"))
     {
-        return Err(Error::validation(
-            "Physical or consumable order lines require stock replay.",
-        ));
+        return Err(goods_refusal());
     }
     if model == "purchase.order" {
         lines.check_access(tx, Operation::Write).await?;
