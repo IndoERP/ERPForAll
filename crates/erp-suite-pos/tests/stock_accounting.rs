@@ -4,8 +4,12 @@
 mod support;
 
 use erp_fields::{Cell, Decimal, Value};
-use erp_orm::{Records, SUPERUSER_ID, Transaction};
+use erp_orm::{Command, RawVals, Records, SUPERUSER_ID, Transaction};
+use erp_sdk::prelude::{Domain, Operator};
 use serde_json::{Value as Json, json};
+
+const CLOSING_TAX: &str =
+    include_str!("../../../addons/point_of_sale/migrations/1.9/post-closing-tax.sql");
 
 async fn call(rec: &Records, tx: &mut Transaction, method: &'static str, args: &Json) -> Json {
     let Value::Json(value) = rec
@@ -18,20 +22,312 @@ async fn call(rec: &Records, tx: &mut Transaction, method: &'static str, args: &
     (*value).clone()
 }
 
-#[test]
-fn stocked_invoice_and_partial_credit_follow_original_move_and_settle_once() {
+fn run(body: impl std::future::Future<Output = ()> + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .unwrap()
-                .block_on(scenario());
+                .block_on(body);
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+#[test]
+fn stocked_invoice_and_partial_credit_follow_original_move_and_settle_once() {
+    run(scenario());
+}
+
+#[test]
+fn till_tax_reaches_the_report_and_invoices_and_returns_match_the_cash() {
+    run(till_tax());
+}
+
+fn money(value: &Json) -> Decimal {
+    value.as_str().unwrap().parse().unwrap()
+}
+
+async fn value(rec: &Records, tx: &mut Transaction, field: &str) -> Decimal {
+    let Cell::Decimal(value) = rec.cell(tx, field).await.unwrap() else {
+        panic!("Missing {field}")
+    };
+    value
+}
+
+/// Quote a cart, pay exactly the quoted total in cash and return the receipt.
+async fn sell(shift: &Records, tx: &mut Transaction, cash: i64, mut cart: Json) -> Records {
+    cart["payments"] = json!([]);
+    let quoted = call(shift, tx, "quote_v1", &cart).await;
+    cart["payments"] = json!([{"method_id":cash,"amount":quoted["total"]}]);
+    let paid = call(shift, tx, "submit_v1", &cart).await;
+    assert_eq!(paid["total"], quoted["total"]);
+    tx.env()
+        .records("pos.order")
+        .unwrap()
+        .browse([paid["order_id"].as_i64().unwrap()])
+        .unwrap()
+}
+
+/// Return one unit for cash; the refund is what left the drawer.
+async fn return_one(
+    receipt: &Records,
+    tx: &mut Transaction,
+    shift: i64,
+    cash: i64,
+    key: &str,
+) -> (Records, Decimal) {
+    let line = receipt.related(tx, "line_ids").await.unwrap();
+    let refunded = call(
+        receipt,
+        tx,
+        "refund_v1",
+        &json!({"key":key,"session_id":shift,"reason":"Changed plans",
+            "lines":[{"line_id":line.int().unwrap(),"qty":"1"}],"refund_method_id":cash,"payments":[]}),
+    )
+    .await;
+    let refund = receipt
+        .browse([refunded["order_id"].as_i64().unwrap()])
+        .unwrap();
+    (refund, -money(&refunded["total"]))
+}
+
+async fn till_tax() {
+    let (db, orm) = support::demo().await;
+    let store = support::xid(&db, "point_of_sale", "demo_register").await;
+    let service = support::xid(&db, "point_of_sale", "demo_service").await;
+    let price = support::xid(&db, "point_of_sale", "demo_price_service").await;
+    let campaign = support::xid(&db, "point_of_sale", "demo_campaign").await;
+    let party = support::xid(&db, "membership", "demo_customer").await;
+    let cash = support::xid(&db, "point_of_sale", "demo_cash").await;
+    let shift_id = support::shift(&orm, store).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let env = tx.env();
+    let one = |model: &str, id: i64| env.records(model).unwrap().browse([id]).unwrap();
+    let text = |value: &str| Cell::Str(value.into());
+
+    // A price of 5,000 that includes 11 percent, and an offer of at most 500 for the whole line.
+    let demo_tax = support::xid(&db, "point_of_sale", "demo_tax").await;
+    let vat = one("account.tax", demo_tax)
+        .copy(&mut tx, None)
+        .await
+        .unwrap();
+    vat.write(
+        &mut tx,
+        RawVals::new()
+            .set_cell("name", text("VAT 11%"))
+            .set_cell("amount", Cell::Decimal(Decimal::from(11)))
+            .set_cell("price_include_override", text("tax_included")),
+    )
+    .await
+    .unwrap();
+    let template = one("product.product", service)
+        .related(&mut tx, "product_tmpl_id")
+        .await
+        .unwrap();
+    let taxed_with = |tax: &Records| {
+        RawVals::new().set_commands("taxes_id", [Command::set(tax.rec_ids().iter().copied())])
+    };
+    template.write(&mut tx, taxed_with(&vat)).await.unwrap();
+    one("product.pricelist.item", price)
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("fixed_price", Cell::Decimal(Decimal::from(5000))),
+        )
+        .await
+        .unwrap();
+    env.records("promotion.rule")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("At most 500 off"))
+                    .set_cell("campaign_id", Cell::Id(campaign))
+                    .set_cell("kind", text("percent"))
+                    .set_cell("scope", text("all"))
+                    .set_cell("percent", Cell::Decimal(Decimal::from(10)))
+                    .set_cell("max_discount", Cell::Decimal(Decimal::from(500)))
+                    .set_cell("code", text("CAPPED")),
+            ],
+        )
+        .await
+        .unwrap();
+    let shift = one("pos.session", shift_id);
+    let cart = |key: &str, qty: &str| json!({"key":key,"lines":[{"key":"class","product_id":service,"qty":qty}]});
+    let mut drawer = Decimal::ZERO;
+
+    // Without an invoice the returns pay back exactly what each unit cost.
+    let plain = sell(&shift, &mut tx, cash, cart("plain", "2")).await;
+    let sold_tax = value(&plain, &mut tx, "tax").await;
+    assert_eq!(sold_tax, Decimal::new(99_099, 2));
+    drawer += value(&plain, &mut tx, "total").await;
+    let (first, paid_back) = return_one(&plain, &mut tx, shift_id, cash, "plain-1").await;
+    assert_eq!(paid_back, Decimal::from(5000));
+    drawer -= paid_back;
+    let report = -(sold_tax + value(&first, &mut tx, "tax").await);
+
+    // An invoiced receipt can be returned unit by unit, each with a credit note of its own.
+    let mut invoiced = cart("invoiced", "3");
+    invoiced["invoice"] = json!(true);
+    invoiced["partner_id"] = json!(party);
+    let sale = sell(&shift, &mut tx, cash, invoiced.clone()).await;
+    drawer += value(&sale, &mut tx, "total").await;
+    let mut documents = vec![sale.clone()];
+    for key in ["back-1", "back-2", "back-3"] {
+        let (refund, paid_back) = return_one(&sale, &mut tx, shift_id, cash, key).await;
+        assert_eq!(paid_back, Decimal::from(5000));
+        drawer -= paid_back;
+        documents.push(refund);
+    }
+
+    // 14,500 does not divide by 3 units: the invoice states the amount and names the quantity.
+    invoiced["key"] = json!("uneven");
+    invoiced["code"] = json!("CAPPED");
+    let uneven = sell(&shift, &mut tx, cash, invoiced.clone()).await;
+    assert_eq!(
+        value(&uneven, &mut tx, "total").await,
+        Decimal::from(14_500)
+    );
+    drawer += Decimal::from(14_500);
+    let item = uneven
+        .related(&mut tx, "invoice_id")
+        .await
+        .unwrap()
+        .related(&mut tx, "invoice_line_ids")
+        .await
+        .unwrap();
+    assert_eq!(value(&item, &mut tx, "quantity").await, Decimal::ONE);
+    assert_eq!(
+        value(&item, &mut tx, "price_unit").await,
+        Decimal::from(14_500)
+    );
+    let Cell::Str(described) = item.cell(&mut tx, "name").await.unwrap() else {
+        panic!("Missing description")
+    };
+    assert!(described.contains("(3 "), "{described}");
+    let (refund, paid_back) = return_one(&uneven, &mut tx, shift_id, cash, "uneven-1").await;
+    assert_eq!(paid_back, Decimal::new(483_333, 2));
+    drawer -= paid_back;
+    documents.extend([uneven, refund]);
+    for receipt in &documents {
+        let document = receipt.related(&mut tx, "invoice_id").await.unwrap();
+        assert_eq!(
+            value(&document, &mut tx, "amount_total").await,
+            value(receipt, &mut tx, "total").await.abs()
+        );
+    }
+
+    // A tax per unit needs the quantity on the invoice, so the till refuses it before payment.
+    let levy = one("account.tax", demo_tax)
+        .copy(&mut tx, None)
+        .await
+        .unwrap();
+    levy.write(
+        &mut tx,
+        RawVals::new()
+            .set_cell("name", text("Levy per unit"))
+            .set_cell("amount_type", text("fixed")),
+    )
+    .await
+    .unwrap();
+    template.write(&mut tx, taxed_with(&levy)).await.unwrap();
+    invoiced["key"] = json!("levy");
+    invoiced["payments"] = json!([]);
+    let refusal = tx
+        .savepoint(async |tx| {
+            shift
+                .call::<_, Value>(tx, "quote_v1", (invoiced.to_string(),))
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(refusal.to_string().contains("tax per unit"), "{refusal}");
+    invoiced["invoice"] = json!(false);
+    call(&shift, &mut tx, "quote_v1", &invoiced).await;
+
+    shift
+        .call::<_, ()>(&mut tx, "close_v1", (drawer.to_string(), String::new()))
+        .await
+        .unwrap();
+    assert_eq!(
+        value(&shift, &mut tx, "cash_difference").await,
+        Decimal::ZERO
+    );
+    for receipt in &documents {
+        let document = receipt.related(&mut tx, "invoice_id").await.unwrap();
+        assert_eq!(
+            value(&document, &mut tx, "amount_residual").await,
+            Decimal::ZERO
+        );
+    }
+    // The tax report reads the items that name a sales tax.
+    let closing = shift.related(&mut tx, "move_id").await.unwrap();
+    let reported = env
+        .records("account.move.line")
+        .unwrap()
+        .search(
+            &mut tx,
+            &(Domain::condition("move_id", Operator::Eq, closing.int().unwrap()).unwrap()
+                & Domain::condition("parent_state", Operator::Eq, "posted").unwrap()
+                & Domain::condition("tax_line_id.type_tax_use", Operator::Eq, "sale").unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        reported.cell(&mut tx, "tax_line_id").await.unwrap(),
+        Cell::Id(vat.int().unwrap())
+    );
+    assert_eq!(value(&reported, &mut tx, "balance").await, report);
+    assert_eq!(report, Decimal::new(-49_549, 2));
+
+    // The upgrade names the tax on earlier closing entries, except in a period locked for taxes.
+    let company = closing
+        .related(&mut tx, "company_id")
+        .await
+        .unwrap()
+        .int()
+        .unwrap();
+    let link = reported
+        .cell(&mut tx, "tax_repartition_line_id")
+        .await
+        .unwrap();
+    let item = reported.int().unwrap();
+    tx.flush().await.unwrap();
+    tx.execute(
+        "UPDATE account_move_line SET tax_repartition_line_id=NULL, tax_line_id=NULL WHERE id=$1",
+        &[&item],
+    )
+    .await
+    .unwrap();
+    for (lock, expected) in [("9999-12-31", Cell::Null), ("2000-01-01", link)] {
+        tx.execute(
+            &format!("UPDATE res_company SET tax_lock_date='{lock}' WHERE id=$1"),
+            &[&company],
+        )
+        .await
+        .unwrap();
+        tx.execute(CLOSING_TAX, &[]).await.unwrap();
+        tx.invalidate_all().await.unwrap();
+        assert_eq!(
+            reported
+                .cell(&mut tx, "tax_repartition_line_id")
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        reported.cell(&mut tx, "tax_line_id").await.unwrap(),
+        Cell::Id(vat.int().unwrap())
+    );
+    assert_eq!(tx.execute(CLOSING_TAX, &[]).await.unwrap(), 0);
+    tx.rollback().await.unwrap();
+    drop(tx);
+    db.cleanup().await.unwrap();
 }
 
 async fn scenario() {

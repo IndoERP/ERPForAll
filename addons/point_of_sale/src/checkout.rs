@@ -510,7 +510,8 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
     if let Cell::Id(m) = member {
         cart["member_id"] = json!(m);
     }
-    cart["invoice"] = json!(!orig.cell(tx, "invoice_id").await?.is_null());
+    let invoiced = !orig.cell(tx, "invoice_id").await?.is_null();
+    cart["invoice"] = json!(invoiced);
     cart["original_id"] = json!(orig.int()?);
     advance(&s, tx).await?;
     let found = lookup(&env, tx, s.int()?, key(&cart["key"])?).await?;
@@ -550,22 +551,15 @@ async fn refund(orig: &Records, tx: &mut Transaction, mut cart: J) -> Result<J> 
             .find(|l| l["key"] == k)
             .ok_or_else(|| invalid("Missing original receipt allocation."))?
             .clone();
-        let share = |v: &J| portion(decimal(v)?, ordered, prev, qty, &inc);
-        let mut each_tax = Decimal::ZERO;
-        for entry in l["entries"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("Missing original tax entries."))?
-        {
-            let n = share(&entry["amount"])?;
-            entry["amount"] = json!(n.to_string());
-            each_tax = add(each_tax, n)?;
+        let d = portion(decimal(&l["discount"])?, ordered, prev, qty, &inc)?;
+        if l["is_gift"] != true {
+            let part = pricing::returned(&env, tx, &l, prev, qty, &inc, invoiced).await?;
+            for f in ["net", "tax", "total", "entries", "taxable_unit"] {
+                l[f] = part[f].clone();
+            }
         }
-        let n = share(&l["net"])?;
-        let d = share(&l["discount"])?;
-        let sum = add(n, each_tax)?;
-        l["net"] = json!(n.to_string());
-        l["tax"] = json!(each_tax.to_string());
-        l["total"] = json!(sum.to_string());
+        let each_tax = decimal(&l["tax"])?;
+        let sum = decimal(&l["total"])?;
         l["discount"] = json!(d.to_string());
         l["qty"] = json!(qty.to_string());
         l["original_line_id"] = json!(lid);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::{
-    operations::{advance, session_env, state},
+    operations::{advance, decimals, session_env, state},
     wire::*,
 };
 use erp_sdk::{
@@ -11,6 +11,39 @@ use erp_sdk::{
 };
 use std::collections::BTreeMap;
 
+/// The quantity and unit price that invoice a receipt line for exactly its amount.
+///
+/// The price of one item after a discount can need more decimals than an invoice keeps. The line
+/// is then invoiced as a single amount. A tax per unit needs the quantity, so it is refused.
+pub(crate) fn invoiced(
+    l: &J,
+    price: &Increment,
+    currency: &Increment,
+) -> Result<(Decimal, Decimal)> {
+    let mode = RoundingMode::HalfAwayFromZero;
+    let qty = positive(&l["qty"])?;
+    let unit = decimal(&l["taxable_unit"])?;
+    let kept = price.quantize(unit, mode)?;
+    let sum = |unit: Decimal| -> Result<Decimal> {
+        let value = qty
+            .checked_mul(unit)
+            .ok_or_else(|| invalid("POS total exceeds the supported range."))?;
+        Ok(currency.quantize(value, mode)?)
+    };
+    let whole = sum(unit)?;
+    if sum(kept)? == whole {
+        return Ok((qty, kept));
+    }
+    let taxes = json(l["taxes"].as_str().unwrap_or("[]"))?;
+    if array(&taxes, 256)?.iter().any(|tax| tax["kind"] == "fixed") {
+        return Err(invalid(format!(
+            "An invoice cannot show the price of {} after this discount, because it has a tax per unit. Change the quantity or the discount, or continue without an invoice.",
+            l["name"].as_str().unwrap_or("this item")
+        )));
+    }
+    Ok((Decimal::ONE, whole))
+}
+
 pub(crate) async fn invoice(
     tx: &mut Transaction,
     cfg: &Records,
@@ -19,10 +52,21 @@ pub(crate) async fn invoice(
     refund: bool,
 ) -> Result<i64> {
     let env = cfg.env().sudo(true);
+    let price = decimals(&env, tx, "Product Price").await?;
+    let currency = Increment::new(decimal(&q["rounding"])?)?;
     let mut lines = Vec::new();
     for (i, l) in array(&q["lines"], 512)?.iter().enumerate() {
-        let qty = positive(&l["qty"])?;
-        let unit = decimal(&l["taxable_unit"])?;
+        let (qty, unit) = invoiced(l, &price, &currency)?;
+        let mut name = l["name"]
+            .as_str()
+            .ok_or_else(|| invalid("Missing product description."))?
+            .to_owned();
+        let sold = positive(&l["qty"])?;
+        if qty != sold {
+            let uom = env.records("uom.uom")?.browse([id(&l["uom_id"])?])?;
+            let uom = text(uom.cell(tx, "name").await?)?;
+            name = format!("{name} ({} {uom})", sold.normalize());
+        }
         // Gifts have zero tax in the paid receipt. In particular a fixed-per-unit tax on the
         // product must not create a new liability when invoicing a free gift.
         let taxes = if l["is_gift"] == true {
@@ -41,15 +85,7 @@ pub(crate) async fn invoice(
                         i32::try_from(i + 1).map_err(|_| invalid("Too many invoice lines."))?,
                     ),
                 )
-                .set_cell(
-                    "name",
-                    Cell::Str(
-                        l["name"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing product description."))?
-                            .into(),
-                    ),
-                )
+                .set_cell("name", Cell::Str(name.into()))
                 .set_cell("product_id", Cell::Id(id(&l["product_id"])?))
                 .set_cell("product_uom_id", Cell::Id(id(&l["uom_id"])?))
                 .set_cell("quantity", Cell::Decimal(qty))
@@ -178,6 +214,25 @@ fn book(
     *item = add(*item, value)?;
     Ok(())
 }
+/// The distribution line that puts a tax amount of the closing entry in the tax report. A deleted
+/// tax has none, and the report has no row for it either.
+async fn tax_part(env: &Env, tx: &mut Transaction, tax: i64, account: i64) -> Result<Option<i64>> {
+    let parts = env
+        .records("account.tax.repartition.line")?
+        .search(
+            tx,
+            &(Domain::condition("tax_id", Operator::Eq, tax)?
+                & Domain::condition("document_type", Operator::Eq, "invoice")?
+                & Domain::condition("repartition_type", Operator::Eq, "tax")?),
+        )
+        .await?;
+    for part in parts.iter() {
+        if part.cell(tx, "account_id").await? == Cell::Id(account) {
+            return part.int().map(Some);
+        }
+    }
+    Ok(parts.ids().first().copied())
+}
 async fn receivable(env: &Env, tx: &mut Transaction, invoice: i64) -> Result<Records> {
     env.records("account.move.line")?
         .search(
@@ -215,6 +270,7 @@ pub(crate) async fn close(
         ));
     }
     let mut totals = Balances::new();
+    let mut taxes = TaxAmounts::new();
     let mut expected = amount(s.cell(tx, "opening_cash").await?)?;
     let receipts = svc
         .records("pos.order")?
@@ -288,11 +344,10 @@ pub(crate) async fn close(
                     -direction * decimal(&l["net"])?,
                 )?;
                 for e in array(&l["entries"], 256)? {
-                    book(
-                        &mut totals,
+                    tax_bucket(
+                        &mut taxes,
+                        id(&e["tax_id"])?,
                         optional_id(&e["account_id"])?.unwrap_or(income),
-                        None,
-                        None,
                         -direction * decimal(&e["amount"])?,
                     )?;
                 }
@@ -336,10 +391,20 @@ pub(crate) async fn close(
     )?;
     let check = totals
         .values()
+        .chain(taxes.values())
         .try_fold(Decimal::ZERO, |sum, v| add(sum, *v))?;
     if !check.is_zero() {
         return Err(invalid("Receipt debits and credits do not balance."));
     }
+    let item = |name: String, account: i64, value: Decimal| {
+        RawVals::new()
+            .set_cell("name", Cell::Str(name.into()))
+            .set_cell("account_id", Cell::Id(account))
+            .set_cell("balance", Cell::Decimal(value))
+            .set_cell("amount_currency", Cell::Decimal(value))
+            .set_cell("currency_id", Cell::Id(cur))
+    };
+    let shift = text(s.cell(tx, "name").await?)?;
     let mut commands = Vec::new();
     let mut matches = Vec::new();
     for ((acc, party, inv), v) in totals {
@@ -350,12 +415,10 @@ pub(crate) async fn close(
             matches.push((id, acc));
             format!("POS invoice {id}")
         } else {
-            text(s.cell(tx, "name").await?)?
+            shift.clone()
         };
         commands.push(Command::create(
-            RawVals::new()
-                .set_cell("name", Cell::Str(name.into()))
-                .set_cell("account_id", Cell::Id(acc))
+            item(name, acc, v)
                 .set_cell("partner_id", party.map_or(Cell::Null, Cell::Id))
                 .set_cell(
                     "date_maturity",
@@ -364,11 +427,18 @@ pub(crate) async fn close(
                     } else {
                         Cell::Null
                     },
-                )
-                .set_cell("balance", Cell::Decimal(v))
-                .set_cell("amount_currency", Cell::Decimal(v))
-                .set_cell("currency_id", Cell::Id(cur)),
+                ),
         ));
+    }
+    for ((tax, account), v) in taxes {
+        if v.is_zero() {
+            continue;
+        }
+        let part = tax_part(&svc, tx, tax, account).await?;
+        commands.push(Command::create(item(shift.clone(), account, v).set_cell(
+            "tax_repartition_line_id",
+            part.map_or(Cell::Null, Cell::Id),
+        )));
     }
     let mut closed = RawVals::new()
         .set_cell("state", Cell::Str("closed".into()))
@@ -445,5 +515,25 @@ mod tests {
         assert_eq!(original[&(1, 55)], Decimal::new(250, 2));
         assert_eq!(original[&(1, 14)], Decimal::new(50, 2));
         assert_ne!(original, receipt_taxes(&[sample(56)]).unwrap());
+    }
+    #[test]
+    fn an_invoice_line_always_totals_the_discounted_receipt_line() {
+        let cent = Increment::from_places(2).unwrap();
+        let line = |unit: &str, kind: &str| {
+            json!({"name":"Beans","qty":"3","taxable_unit":unit,
+                "taxes":json!([{"id":1,"kind":kind}]).to_string()})
+        };
+        let sold = |unit: &str, kind: &str| invoiced(&line(unit, kind), &cent, &cent);
+        assert_eq!(
+            sold("8000.5", "fixed").unwrap(),
+            (Decimal::from(3), Decimal::new(80005, 1))
+        );
+        let uneven = "8333.3333333333333333333333333";
+        assert_eq!(
+            sold(uneven, "percent").unwrap(),
+            (Decimal::ONE, Decimal::from(25_000))
+        );
+        let refusal = sold(uneven, "fixed").unwrap_err();
+        assert!(refusal.to_string().contains("tax per unit"), "{refusal}");
     }
 }

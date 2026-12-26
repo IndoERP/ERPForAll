@@ -3,6 +3,7 @@ use crate::wire::*;
 use erp_sdk::prelude::*;
 use erp_sdk::{
     Operation,
+    money::{Increment, RoundingMode},
     serde_json::{Value as J, json},
 };
 use std::collections::{BTreeMap, BTreeSet};
@@ -580,6 +581,87 @@ fn catalog_business_date(snapshot: Option<&J>) -> Result<Option<Date>> {
         .transpose()
 }
 
+async fn taxed(
+    env: &Env,
+    tx: &mut Transaction,
+    item: &J,
+    unit: Decimal,
+    qty: Decimal,
+    rounding: Decimal,
+) -> Result<J> {
+    let snapshot = item["taxes"]
+        .as_str()
+        .ok_or_else(|| invalid("Missing tax snapshot."))?
+        .to_owned();
+    let amounts: String = env
+        .records("account.tax")?
+        .call(
+            tx,
+            "_amount_from_sale_snapshot_v1",
+            (snapshot, unit, qty, rounding),
+        )
+        .await?;
+    json(&amounts)
+}
+
+/// The amounts of `qty` units returned from a receipt line, after `prior` returned units.
+///
+/// Rounding the net and each tax on their own can refund more or less than the customer paid. An
+/// invoiced return is calculated like its credit note. Otherwise the return is the receipt up to
+/// this unit less the receipt up to the earlier ones, so all returns add up to the sale.
+pub(crate) async fn returned(
+    env: &Env,
+    tx: &mut Transaction,
+    line: &J,
+    prior: Decimal,
+    qty: Decimal,
+    inc: &Increment,
+    invoiced: bool,
+) -> Result<J> {
+    let unit = decimal(&line["taxable_unit"])?;
+    let rounding = inc.as_decimal();
+    let until = add(prior, qty)?;
+    if invoiced {
+        let gross = |n: Decimal| -> Result<Decimal> {
+            let value = n
+                .checked_mul(unit)
+                .ok_or_else(|| invalid("POS total exceeds the supported range."))?;
+            Ok(inc.quantize(value, RoundingMode::HalfAwayFromZero)?)
+        };
+        let unit = (gross(until)? - gross(prior)?)
+            .checked_div(qty)
+            .ok_or_else(|| invalid("Invalid receipt quantity."))?;
+        let mut part = taxed(env, tx, line, unit, qty, rounding).await?;
+        part["taxable_unit"] = json!(unit.to_string());
+        return Ok(part);
+    }
+    let mut part = if until == decimal(&line["qty"])? {
+        line.clone()
+    } else {
+        taxed(env, tx, line, unit, until, rounding).await?
+    };
+    part["taxable_unit"] = line["taxable_unit"].clone();
+    if prior.is_zero() {
+        return Ok(part);
+    }
+    let before = taxed(env, tx, line, unit, prior, rounding).await?;
+    let less = |now: &J, earlier: &J| -> Result<J> {
+        Ok(json!((decimal(now)? - decimal(earlier)?).to_string()))
+    };
+    for f in ["net", "tax", "total"] {
+        part[f] = less(&part[f], &before[f])?;
+    }
+    let earlier = array(&before["entries"], 256)?;
+    let entries = part["entries"]
+        .as_array_mut()
+        .filter(|entries| entries.len() == earlier.len())
+        .ok_or_else(|| invalid("Missing original tax entries."))?;
+    for (entry, earlier) in entries.iter_mut().zip(earlier) {
+        entry["amount"] = less(&entry["amount"], &earlier["amount"])?;
+    }
+    Ok(part)
+}
+
 pub(crate) async fn quote(
     s: &Records,
     tx: &mut Transaction,
@@ -767,6 +849,13 @@ pub(crate) async fn quote(
     };
     let promo: J =
         erp_sdk::serde_json::from_str(&raw).map_err(|_| invalid("Invalid promotion quote."))?;
+    // Refuse here what the invoice cannot show, before the customer pays.
+    let invoice = if j["invoice"] == true {
+        let price = crate::operations::decimals(env, tx, "Product Price").await?;
+        Some((price, Increment::new(rounding)?))
+    } else {
+        None
+    };
     let mut lines = Vec::new();
     let mut total = Decimal::ZERO;
     let mut tax = Decimal::ZERO;
@@ -822,23 +911,7 @@ pub(crate) async fn quote(
                 .net
                 .checked_div(q)
                 .ok_or_else(|| invalid("Invalid receipt quantity."))?;
-            let amounts: String = env
-                .records("account.tax")?
-                .call(
-                    tx,
-                    "_amount_from_sale_snapshot_v1",
-                    (
-                        i["taxes"]
-                            .as_str()
-                            .ok_or_else(|| invalid("Missing tax snapshot."))?
-                            .to_owned(),
-                        eff,
-                        q,
-                        rounding,
-                    ),
-                )
-                .await?;
-            let a = json(&amounts)?;
+            let a = taxed(env, tx, i, eff, q, rounding).await?;
             let mut row = i.clone();
             if let Some(lot) = cart_line.get("lot_name") {
                 if part.group.is_some() {
@@ -859,6 +932,9 @@ pub(crate) async fn quote(
             row["is_gift"] = json!(false);
             for f in ["net", "tax", "total", "entries"] {
                 row[f] = a[f].clone();
+            }
+            if let Some((price, currency)) = &invoice {
+                crate::finance::invoiced(&row, price, currency)?;
             }
             total = add(total, decimal(&row["total"])?)?;
             tax = add(tax, decimal(&row["tax"])?)?;
