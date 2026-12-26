@@ -807,3 +807,86 @@ fn an_agreed_or_approved_price_stays_on_its_rfq() {
         }
     });
 }
+
+#[test]
+fn a_converted_price_keeps_the_decimals_of_product_price() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let mut foreign = Vec::new();
+        // 16,000 of the company currency buy one euro; one buys 160 pounds
+        for (name, rate) in [("EUR", "0.0000625"), ("GBP", "160")] {
+            let currency = xmlid(tx, "base", name).await;
+            tx.env()
+                .records("res.currency")
+                .unwrap()
+                .browse([currency])
+                .unwrap()
+                .write(tx, RawVals::new().set_cell("active", Cell::Bool(true)))
+                .await
+                .unwrap();
+            made(
+                tx,
+                w.main,
+                "res.currency.rate",
+                RawVals::new()
+                    .set_cell("currency_id", Cell::Id(currency))
+                    .set_cell("company_id", Cell::Id(w.main))
+                    .set_cell("name", Cell::Date(Date::from_ymd(2018, 1, 1).unwrap()))
+                    .set_cell("rate", decimal(rate)),
+            )
+            .await;
+            foreign.push(currency);
+        }
+        // 5 a dozen, ordered in units: 0.41666.. of the company currency, 66.67 pounds
+        made(
+            tx,
+            w.main,
+            "product.supplierinfo",
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(w.k.vendor))
+                .set_cell("product_id", Cell::Id(w.k.bolt))
+                .set_cell("uom_id", Cell::Id(w.k.dozen))
+                .set_cell("price", decimal("5")),
+        )
+        .await;
+        let in_currency = |currency: i64, product: i64, qty: &str| {
+            RawVals::new()
+                .set_cell("partner_id", Cell::Id(w.k.vendor))
+                .set_cell("currency_id", Cell::Id(currency))
+                .set_commands(
+                    "order_line",
+                    [Command::Create(
+                        line_vals(product).set_cell("product_qty", decimal(qty)),
+                    )],
+                )
+        };
+        let po = order(tx, &[w.main], in_currency(foreign[1], w.k.bolt, "12")).await;
+        let line = lines_of(tx, &[w.main], &po).await.remove(0);
+        assert_eq!(num(tx, &line, "price_unit").await, dec("66.67"));
+
+        tx.execute(
+            "UPDATE decimal_precision SET digits=4 WHERE name='Product Price'",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let screw = made(
+            tx,
+            w.main,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Screw"))
+                .set_cell("standard_price", decimal("1500"))
+                .set_cell("uom_id", Cell::Id(w.k.unit)),
+        )
+        .await;
+        let po = order(tx, &[w.main], in_currency(foreign[0], screw, "10000")).await;
+        let line = lines_of(tx, &[w.main], &po).await.remove(0);
+        // 1500 / 16000 = 0.09375
+        assert_eq!(priced(tx, &line).await, p("0.0938", "0", "938"));
+        assert_eq!(num(tx, &po, "amount_untaxed").await, dec("938"));
+    });
+}

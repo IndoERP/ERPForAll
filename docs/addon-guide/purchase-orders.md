@@ -107,7 +107,8 @@ What a create leaves out is filled from the product and the order:
 - unit: the product's unit; description: its purchase description; taxes: its vendor taxes of the order company;
 - unit price and discount: the vendor price for the order's vendor, quantity, unit and deadline date, through
   the product seller service (`_select_seller_exact` of `product.product`, run under the order's company), else
-  the product cost; converted to the line unit and the order currency;
+  the product cost; converted to the line unit and the order currency, then rounded once to the digits of
+  Product Price;
 - planned date: the deadline plus the vendor price's lead time (the deadline itself without a vendor price).
 
 A given unit price counts as set by hand unless the values also carry `technical_price_unit` with the same

@@ -9,12 +9,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_account::tax::compute::{self, AmountType, BaseLine, TaxDef, TaxKind};
-use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable, convert};
+use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable, convert, convert_with};
 use erp_addon_product::{SellerInfo, SellerQuery};
 use erp_addon_uom::conversion::{price_exact, quantity_rounded};
 use erp_addon_uom::models::load_unit;
 use erp_sdk::Command;
-use erp_sdk::money::{Increment, RoundingMode};
+use erp_sdk::money::{Increment, RateDateRule, RoundingMode};
 use erp_sdk::prelude::*;
 
 use crate::order::refuse_context_defaults;
@@ -1385,27 +1385,28 @@ async fn price_of(
         }
     };
     let source = load_unit(&company_env, tx, from_unit).await?;
-    let in_unit =
-        price_exact(&source, &target, price)?.quantize(&precision, CURRENCY_ROUNDING_MODE)?;
-    let in_currency = if currency == head.currency {
-        in_unit
-    } else {
-        let at = head.date_order.date();
+    let mut exact = price_exact(&source, &target, price)?;
+    if currency != head.currency {
         let rec = |id: i64| {
             RecId::from_real(id).ok_or_else(|| Error::invariant(format!("record id {id}")))
         };
-        convert(
+        let rate = convert_with(
             &company_env,
             tx,
-            in_unit,
+            Decimal::ONE,
             rec(currency)?,
             rec(head.currency)?,
             rec(head.company)?,
-            at,
+            head.date_order.date(),
+            RateDateRule::StrictlyBefore,
+            CURRENCY_ROUNDING_MODE,
         )
-        .await?
-    };
-    Ok((in_currency, discount, row, delay))
+        .await?;
+        exact = exact.checked_mul(rate.exact())?;
+    }
+    // rounded once: a rounded unit price would multiply its error by the rate and the quantity
+    let price = exact.quantize(&precision, CURRENCY_ROUNDING_MODE)?;
+    Ok((price, discount, row, delay))
 }
 
 /// Unit, description, taxes, price, discount, vendor price row and planned date of a new line,
