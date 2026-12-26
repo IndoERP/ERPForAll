@@ -547,9 +547,13 @@ no predefined custom text records, matching the reference's user-created-data co
 The extra price of a value on one product is `price_extra` of `product.template.attribute.value`. It is
 edited under **Extra Prices** on the product form (`attribute_value_ids` of `product.template`; the
 values themselves come from the attribute lines). A change reaches `price_extra` and `lst_price` of the
-variants that have the value at once, and replaces a sales price typed on such a variant, as a change
-of the product's `list_price` does. `default_extra_price` of a value is only copied to products that
+variants that have the value at once. `default_extra_price` of a value is only copied to products that
 get the value later.
+
+`lst_price` of a variant is always `list_price` plus `price_extra`. A price typed on the only variant of a
+product changes `list_price`, less the extra price. With several variants the field is read-only on the
+form, and a write or import of another price is refused: change `list_price` or the extra price of the
+value. Prices typed before product 1.13 stay until the next change of the product's price.
 
 <a id="attribute-upgrade-1-2"></a>
 ### Upgrade to product 1.4
