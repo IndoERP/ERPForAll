@@ -35,6 +35,19 @@ pub fn partner_company_sql(partner: &str) -> String {
     )
 }
 
+/// SQL that tells whether an entity can post on an account. Branches use the accounts of the
+/// companies above them, and their entries belong to the entity.
+fn entity_account_sql(account: &str, company: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM account_account_res_company_rel rel \
+                 JOIN res_company holder ON holder.id = rel.res_company_id \
+                 JOIN res_company entity ON entity.id = {company} \
+                 WHERE rel.account_account_id = {account} \
+                   AND (entity.parent_path LIKE holder.parent_path || '%' \
+                        OR holder.parent_path LIKE entity.parent_path || '%'))"
+    )
+}
+
 /// Ensures the caller is authorized for every legal entity (company) in `group_id`.
 pub(crate) async fn ensure_group_company_access(
     tx: &mut Transaction,
@@ -621,17 +634,21 @@ impl AccountConsolidationGroup {
 
             let accounts = tx
                 .query(
-                    "SELECT a.id::int8, a.account_type::text \
-                     FROM account_account a \
-                     JOIN account_account_res_company_rel rel ON rel.account_account_id = a.id \
-                     WHERE rel.res_company_id = $1 \
-                       AND a.account_type <> 'off_balance' \
-                       AND (a.active = true OR EXISTS ( \
-                            SELECT 1 FROM account_move_line l \
-                            WHERE l.account_id = a.id AND l.company_id = $1 \
-                              AND l.parent_state = 'posted' \
-                       )) \
-                     ORDER BY a.id",
+                    &format!(
+                        "SELECT a.id::int8, a.account_type::text \
+                         FROM account_account a \
+                         WHERE {} \
+                           AND a.account_type <> 'off_balance' \
+                           AND (a.active = true OR EXISTS ( \
+                                SELECT 1 FROM account_move_line l \
+                                JOIN res_company c ON c.id = l.company_id \
+                                JOIN res_company entity ON entity.id = $1 \
+                                WHERE l.account_id = a.id AND l.parent_state = 'posted' \
+                                  AND c.parent_path LIKE entity.parent_path || '%' \
+                           )) \
+                         ORDER BY a.id",
+                        entity_account_sql("a.id", "$1::int8")
+                    ),
                     &[&company_id],
                 )
                 .await?;
@@ -873,16 +890,13 @@ impl AccountConsolidationUnit {
         }
         let bad_inv = tx
             .query(
-                "SELECT u.id::int8 \
-                 FROM account_consolidation_unit u \
-                 WHERE u.id = ANY($1::int8[]) \
-                   AND u.investment_account_id IS NOT NULL \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM account_account_res_company_rel rel \
-                       WHERE rel.account_account_id = u.investment_account_id \
-                         AND rel.res_company_id = u.company_id \
-                   ) \
-                 LIMIT 1",
+                &format!(
+                    "SELECT u.id::int8 \
+                     FROM account_consolidation_unit u \
+                     WHERE u.id = ANY($1::int8[]) AND u.investment_account_id IS NOT NULL \
+                       AND NOT {} LIMIT 1",
+                    entity_account_sql("u.investment_account_id", "u.company_id")
+                ),
                 &[&ids],
             )
             .await?;
@@ -1139,15 +1153,12 @@ impl AccountConsolidationAccountMap {
         }
         let bad_acc = tx
             .query(
-                "SELECT m.id::int8 \
-                 FROM account_consolidation_account_map m \
-                 WHERE m.id = ANY($1::int8[]) \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM account_account_res_company_rel rel \
-                       WHERE rel.account_account_id = m.account_id \
-                         AND rel.res_company_id = m.company_id \
-                   ) \
-                 LIMIT 1",
+                &format!(
+                    "SELECT m.id::int8 \
+                     FROM account_consolidation_account_map m \
+                     WHERE m.id = ANY($1::int8[]) AND NOT {} LIMIT 1",
+                    entity_account_sql("m.account_id", "m.company_id")
+                ),
                 &[&ids],
             )
             .await?;
