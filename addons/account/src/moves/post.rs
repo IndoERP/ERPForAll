@@ -1970,7 +1970,7 @@ pub(super) async fn reverse_with_method(
                         COALESCE(ARRAY(SELECT r.account_tax_id::int8 FROM account_move_line_account_tax_rel r \
                                        WHERE r.account_move_line_id = l.id ORDER BY r.account_tax_id), '{}'), \
                         l.analytic_account_id::int8, l.trading_partner_company_id::int8, \
-                        CASE WHEN a.asset_type = 'cip' AND a.state IN ('draft', 'cip') THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
+                        CASE WHEN a.asset_type = 'cip' THEN l.asset_id::int8 ELSE NULL END, l.analytic_distribution, l.bill_dimension_allocation, l.sequence, \
                         l.service_start_date, l.service_end_date, \
                         l.tax_repartition_line_id::int8, l.date_maturity \
                  FROM account_move_line l \
