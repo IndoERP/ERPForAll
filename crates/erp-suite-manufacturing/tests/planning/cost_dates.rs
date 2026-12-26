@@ -303,6 +303,9 @@ fn a_correction_and_the_part_that_followed_the_goods_share_one_date() {
             )
             .await
             .unwrap();
+            tx.invalidate_all().await.unwrap();
+            // Confirm the receipt at the main warehouse before opening the second one.
+            let (order, receipt) = b.order(&mut tx, 10).await;
             let branch = create(
                 &mut tx,
                 "stock.warehouse",
@@ -312,8 +315,6 @@ fn a_correction_and_the_part_that_followed_the_goods_share_one_date() {
                     .set_cell("company_id", Cell::Id(b.f.company)),
             )
             .await;
-            tx.invalidate_all().await.unwrap();
-            let (order, receipt) = b.order(&mut tx, 10).await;
             receipt
                 .call::<_, ()>(&mut tx, "button_validate", ())
                 .await
