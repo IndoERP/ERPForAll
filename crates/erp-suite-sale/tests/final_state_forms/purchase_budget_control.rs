@@ -740,8 +740,13 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         assert_eq!(stages(&mut tx, new_lines[1]).await, amounts(0, 70, 0));
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 130, 0));
 
-        // a closed budget takes no order, and the message says how to go on
-        call(&mut tx, &old, "action_budget_done").await.unwrap();
+        let refused = call(&mut tx, &old, "action_budget_done").await.unwrap_err();
+        assert!(refused.message().contains("carry them forward"), "{refused}");
+        assert_eq!(old.cell(&mut tx, "state").await.unwrap(), text("validate"));
+        // Older installations could close a budget with open commitments. Simulate that
+        // history to test existing orders and the manager's path back to an active budget.
+        tx.execute("UPDATE account_budget SET state='done' WHERE id=$1", &[&old.ids()[0]]).await.unwrap();
+        tx.invalidate_records(&old, Some(&["state"])).await.unwrap();
         // an order that is on it already stays, also when the next year is refreshed or it changes
         call(&mut tx, &new, "action_refresh_practical")
             .await
@@ -752,6 +757,10 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         let blocked = quote(&mut tx, &requests[2]).await;
         let refused = call(&mut tx, &blocked, "button_confirm").await.unwrap_err();
         assert!(refused.message().contains("approve a new one"), "{refused}");
+        call(&mut tx, &old, "action_budget_reopen").await.unwrap();
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(20, 80, 0));
+        call(&mut tx, &blocked, "button_confirm").await.unwrap();
+        assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(0, 100, 0));
         tx.rollback().await.unwrap();
     });
 }

@@ -1432,6 +1432,37 @@ async fn budgets() {
     tx.commit().await.unwrap();
 
     let mut tx = begin(&orm, b.accountant).await;
+    let active = tx.env().records("account.budget").unwrap().browse([id]).unwrap();
+    for action in ["action_budget_done", "action_budget_draft", "action_budget_cancel"] {
+        let denied = tx.savepoint(async |tx| active.call::<_, ()>(tx, action, ()).await)
+            .await.unwrap_err();
+        assert!(denied.message().contains("Accounting Manager"), "{denied}");
+        assert_eq!(active.cell(&mut tx, "state").await.unwrap(), text("validate"));
+    }
+    let extra = RawVals::new()
+        .set_cell("name", text("Additional services"))
+        .set_cell("account_id", Cell::Id(b.income))
+        .set_cell("date_from", Cell::Date(Date::from_ymd(2024, 1, 1).unwrap()))
+        .set_cell("date_to", Cell::Date(Date::from_ymd(2024, 12, 31).unwrap()))
+        .set_cell("planned_amount", Cell::Decimal(Decimal::from(80)));
+    let lines = tx.env().records("account.budget.line").unwrap();
+    let denied = lines.with_context([("default_budget_id", Value::Int(id))])
+        .create(&mut tx, vec![extra.clone()]).await.unwrap_err();
+    assert!(denied.message().contains("approved or closed"), "{denied}");
+    assert_eq!(active.related(&mut tx, "line_ids").await.unwrap().ids(), [line_id]);
+    let other = tx.env().records("account.budget").unwrap()
+        .create(&mut tx, vec![RawVals::new()
+            .set_cell("company_id", Cell::Id(b.company))
+            .set_cell("name", text("Draft revenue"))
+            .set_cell("budget_type", text("revenue"))
+            .set_cell("date_from", Cell::Date(Date::from_ymd(2024, 1, 1).unwrap()))
+            .set_cell("date_to", Cell::Date(Date::from_ymd(2024, 12, 31).unwrap()))])
+        .await.unwrap();
+    let draft_line = lines.create(&mut tx, vec![extra.set_cell("budget_id", Cell::Id(other.int().unwrap()))])
+        .await.unwrap();
+    assert!(tx.savepoint(async |tx| draft_line.write(tx, RawVals::new().set_cell("budget_id", Cell::Id(id))).await)
+        .await.is_err());
+    assert_eq!(draft_line.cell(&mut tx, "budget_id").await.unwrap(), Cell::Id(other.int().unwrap()));
     let amendment = tx
         .env()
         .records("account.budget.amendment")
@@ -1515,5 +1546,19 @@ async fn budgets() {
         .await
         .unwrap();
     assert_eq!(amounts[0].get::<_, Decimal>(0), Decimal::from(125));
+    let active = tx.env().records("account.budget").unwrap().browse([id]).unwrap();
+    active.call::<_, ()>(&mut tx, "action_budget_done", ()).await.unwrap();
+    assert_eq!(active.cell(&mut tx, "state").await.unwrap(), text("done"));
+    tx.commit().await.unwrap();
+    let mut tx = begin(&orm, b.accountant).await;
+    let closed = tx.env().records("account.budget").unwrap().browse([id]).unwrap();
+    let denied = closed.call::<_, ()>(&mut tx, "action_budget_reopen", ()).await.unwrap_err();
+    assert!(denied.message().contains("Accounting Manager"), "{denied}");
+    tx.rollback().await.unwrap();
+    let mut tx = begin(&orm, b.manager).await;
+    let closed = tx.env().records("account.budget").unwrap().browse([id]).unwrap();
+    closed.call::<_, ()>(&mut tx, "action_budget_reopen", ()).await.unwrap();
+    assert_eq!(closed.cell(&mut tx, "state").await.unwrap(), text("validate"));
+    assert_eq!(closed.cell(&mut tx, "total_planned").await.unwrap(), Cell::Decimal(Decimal::from(125)));
     tx.commit().await.unwrap();
 }

@@ -411,6 +411,24 @@ impl AccountBudget {
     }
 
     #[method(override)]
+    async fn create(
+        this: &RecordSet<AccountBudget>,
+        tx: &mut Transaction,
+        mut vals_list: Vec<RawVals>,
+        sup: Super,
+    ) -> Result<Records> {
+        for vals in &mut vals_list {
+            if let Some(state) = vals.get("state")
+                && !matches!(state, Cell::Str(value) if value.as_ref() == "draft")
+            {
+                return Err(Error::user("Create a draft budget before confirming it."));
+            }
+            vals.insert("state".into(), Cell::Str("draft".into()));
+        }
+        sup.call(tx, this.as_records(), (vals_list,)).await
+    }
+
+    #[method(override)]
     async fn write(
         this: &RecordSet<AccountBudget>,
         tx: &mut Transaction,
@@ -647,6 +665,18 @@ impl AccountBudget {
         crate::require_feature(tx, crate::BUDGET_AVC_GROUP).await?;
         Self::action_refresh_practical(this, tx).await?;
         set_budget_state(this, tx, "done").await
+    }
+
+    /// Restore a closed budget without changing the manager-approved amounts.
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn action_budget_reopen(
+        this: &RecordSet<AccountBudget>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        crate::require_feature(tx, crate::BUDGET_AVC_GROUP).await?;
+        set_budget_state(this, tx, "reopen").await?;
+        Self::action_refresh_practical(this, tx).await
     }
 
     #[method]
@@ -998,13 +1028,16 @@ async fn set_budget_state(
             &[&ids],
         )
         .await?;
+    let mut requires_manager = false;
     for row in &locked {
         let bid: i64 = row.try_get(0).map_err(db)?;
         let cur: String = row.try_get(1).map_err(db)?;
+        requires_manager |= matches!(cur.as_str(), "validate" | "done");
         let allowed = match target {
             "confirm" => cur == "draft",
             "validate" => matches!(cur.as_str(), "draft" | "confirm"),
             "done" => cur == "validate",
+            "reopen" => cur == "done",
             "cancel" => matches!(cur.as_str(), "draft" | "confirm" | "validate"),
             "draft" => matches!(cur.as_str(), "confirm" | "cancel" | "validate"),
             _ => false,
@@ -1015,7 +1048,16 @@ async fn set_budget_state(
             )));
         }
     }
-    if matches!(target, "draft" | "cancel") {
+    if requires_manager
+        && !this.env().su()
+        && !tx.has_group(this.env(), "account.group_account_manager").await?
+    {
+        return Err(Error::access(
+            "Only an Accounting Manager can close, reopen, reset or cancel an approved budget.",
+        ));
+    }
+    let target = if target == "reopen" { "validate" } else { target };
+    if matches!(target, "draft" | "cancel" | "done") {
         let open_commitments: i64 = tx
             .query(
                 "SELECT (SELECT count(*) FROM account_budget_reservation r JOIN account_budget_line l ON l.id=r.budget_line_id WHERE l.budget_id=ANY($1::int8[]) AND r.open_amount>0) + count(*)::int8 \
@@ -1029,7 +1071,7 @@ async fn set_budget_state(
             .map_err(db)?;
         if open_commitments > 0 {
             return Err(Error::user(
-                "Cannot reset or cancel a budget with open procurement reservations or Purchase Order commitments. Release or carry them forward first.",
+                "Cannot close, reset or cancel a budget with open procurement reservations or Purchase Order commitments. Release or carry them forward first.",
             ));
         }
     }
@@ -1317,35 +1359,16 @@ impl AccountBudgetLine {
         mut vals_list: Vec<RawVals>,
         sup: Super,
     ) -> Result<Records> {
-        if !this.env().su() {
-            let budget_ids: Vec<i64> = vals_list
-                .iter()
-                .filter_map(|v| match v.get("budget_id") {
-                    Some(Cell::Id(id)) => Some(*id),
-                    _ => None,
-                })
-                .collect();
-            if !budget_ids.is_empty() {
-                let locked_count: i64 = tx
-                    .query(
-                        "SELECT count(*)::int8 FROM account_budget \
-                         WHERE id = ANY($1::int8[]) AND state IN ('validate', 'done')",
-                        &[&budget_ids],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db)?;
-                if locked_count > 0 {
-                    return Err(Error::user(
-                        "Cannot add lines directly to an approved or closed budget; submit a Budget Amendment.",
-                    ));
-                }
-            }
-        }
         for vals in &mut vals_list {
             normalize_budget_line_vals(vals);
         }
-        sup.call(tx, this.as_records(), (vals_list,)).await
+        tx.savepoint(async move |tx| {
+            let created: Records = sup.call(tx, this.as_records(), (vals_list,)).await?;
+            // Include owners supplied by a nested command or a context default.
+            require_editable_budget(tx, &created).await?;
+            Ok(created)
+        })
+        .await
     }
 
     #[method(override)]
@@ -1355,24 +1378,12 @@ impl AccountBudgetLine {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        if !this.as_records().is_empty() && !this.env().su() {
-            let ids = this.as_records().ids();
-            let locked_count: i64 = tx
-                .query(
-                    "SELECT count(*)::int8 FROM account_budget_line l \
-                     JOIN account_budget b ON b.id = l.budget_id \
-                     WHERE l.id = ANY($1::int8[]) AND b.state IN ('validate', 'done')",
-                    &[&ids],
-                )
-                .await?[0]
-                .try_get(0)
-                .map_err(db)?;
-            if locked_count > 0 {
-                return Err(Error::user(
-                    "Lines of an approved or closed budget cannot be edited directly; submit a Budget Amendment.",
-                ));
-            }
+        if vals.contains("budget_id") {
+            return Err(Error::user(
+                "Budget lines cannot be transferred between budgets.",
+            ));
         }
+        require_editable_budget(tx, this.as_records()).await?;
         sup.call(tx, this.as_records(), (vals,)).await
     }
 
@@ -1382,24 +1393,7 @@ impl AccountBudgetLine {
         tx: &mut Transaction,
         sup: Super,
     ) -> Result<()> {
-        if !this.as_records().is_empty() && !this.env().su() {
-            let ids = this.as_records().ids();
-            let locked_count: i64 = tx
-                .query(
-                    "SELECT count(*)::int8 FROM account_budget_line l \
-                     JOIN account_budget b ON b.id = l.budget_id \
-                     WHERE l.id = ANY($1::int8[]) AND b.state IN ('validate', 'done')",
-                    &[&ids],
-                )
-                .await?[0]
-                .try_get(0)
-                .map_err(db)?;
-            if locked_count > 0 {
-                return Err(Error::user(
-                    "Lines of an approved or closed budget cannot be deleted.",
-                ));
-            }
-        }
+        require_editable_budget(tx, this.as_records()).await?;
         sup.call(tx, this.as_records(), ()).await
     }
 
@@ -1416,6 +1410,32 @@ impl AccountBudgetLine {
         }
         Ok(())
     }
+}
+
+async fn require_editable_budget(tx: &mut Transaction, lines: &Records) -> Result<()> {
+    if lines.env().su() || lines.is_empty() {
+        return Ok(());
+    }
+    let budgets = lines.related(tx, "budget_id").await?;
+    budgets.check_access(tx, Operation::Write).await?;
+    budgets.lock_for_update(tx, true).await?;
+    if budgets
+        .cells(tx, "state")
+        .await?
+        .iter()
+        .any(|state| matches!(state, Cell::Str(value) if matches!(value.as_ref(), "validate" | "done")))
+    {
+        return Err(Error::user(
+            "Lines of an approved or closed budget cannot be changed directly. Submit a Budget Amendment.",
+        ));
+    }
+    // An older approval snapshot must retry if it missed a new or removed line.
+    tx.execute(
+        "UPDATE account_budget SET write_date = write_date WHERE id = ANY($1::bigint[])",
+        &[&budgets.ids()],
+    )
+    .await?;
+    Ok(())
 }
 
 fn decimal_cell(cell: Option<&Cell>) -> Option<Decimal> {
