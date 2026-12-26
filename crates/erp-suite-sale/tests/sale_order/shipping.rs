@@ -2,6 +2,7 @@
 //! The shipping methods of `stock_delivery`: the charge on a quotation, and what the delivery of the
 //! order takes over from it.
 use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
+use erp_fields::Date;
 
 use super::*;
 use crate::prices::{dec, foreign_rates};
