@@ -508,12 +508,18 @@ impl AccountAssetSettlement {
             .await?[0]
             .try_get(0)
             .map_err(db)?;
-        if unsettled <= Decimal::ZERO {
+        if unsettled.is_zero() {
             return Err(Error::user(format!(
                 "CIP asset '{cip_name}' has no unsettled accumulated costs to capitalize."
             )));
         }
         let target_total = match mode.as_str() {
+            "partial" if unsettled < Decimal::ZERO => {
+                return Err(Error::user(format!(
+                    "The open balance of CIP asset '{cip_name}' is a credit of {}. Choose Full Final Settlement to settle it.",
+                    -unsettled
+                )));
+            }
             "partial" => {
                 if partial_amount <= Decimal::ZERO || partial_amount > unsettled {
                     return Err(Error::user(format!(
@@ -575,7 +581,15 @@ impl AccountAssetSettlement {
             specs.push(s);
         }
 
-        let shares = allocate_settlement_amounts_scaled(target_total, &alloc_inputs, scale)?;
+        // A credit after the capitalization leaves a negative balance; it is distributed alike.
+        let credit = target_total < Decimal::ZERO;
+        let mut shares =
+            allocate_settlement_amounts_scaled(target_total.abs(), &alloc_inputs, scale)?;
+        if credit {
+            for (_, share) in &mut shares {
+                *share = -*share;
+            }
+        }
         let env = crate::moves::post::strip_default_context(doc.env());
 
         // Create settlement journal entry header.
@@ -641,6 +655,12 @@ impl AccountAssetSettlement {
                 .receiver_type
                 .as_str()
             {
+                "new_asset" if credit => {
+                    return Err(Error::user(format!(
+                        "The open balance of CIP asset '{cip_name}' is a credit, which cannot create a new asset. Change settlement rule '{}' to the existing asset or the cost center that takes the credit.",
+                        spec.name
+                    )));
+                }
                 "new_asset" => {
                     let cat_id = spec.target_category_id.ok_or_else(|| {
                         Error::validation(format!(
@@ -735,7 +755,8 @@ impl AccountAssetSettlement {
                     let tgt_rows = tx
                             .query(
                                 "SELECT account_asset_id::int8, COALESCE(original_value, 0), \
-                                        COALESCE(asset_type, 'normal')::text, COALESCE(state, 'draft')::text \
+                                        COALESCE(asset_type, 'normal')::text, COALESCE(state, 'draft')::text, \
+                                        COALESCE(salvage_value, 0) \
                                  FROM account_asset WHERE id = $1 FOR UPDATE",
                                 &[&tgt_id],
                             )
@@ -754,6 +775,18 @@ impl AccountAssetSettlement {
                         )));
                     }
                     let new_orig = cur_val + share;
+                    if credit {
+                        let salvage: Decimal = tgt.try_get(4).map_err(db)?;
+                        let taken = super::depreciated(tx, tgt_id).await?;
+                        if new_orig - salvage < taken {
+                            return Err(Error::user(format!(
+                                "The credit of {} on rule '{}' is more than the target asset has left to depreciate ({}). Use Undo Last Depreciation on that asset first, or settle the rest to a cost center.",
+                                -share,
+                                spec.name,
+                                cur_val - salvage - taken
+                            )));
+                        }
+                    }
                     tx.execute(
                         "UPDATE account_asset SET original_value = $2, \
                                     write_date = now() AT TIME ZONE 'UTC' WHERE id = $1",
@@ -764,7 +797,7 @@ impl AccountAssetSettlement {
                         env.records("account.asset")?.browse([tgt_id])?.try_into()?;
                     tx.invalidate_records(tgt_rec.as_records(), Some(&["original_value"]))
                         .await?;
-                    AccountAsset::action_compute_depreciation_board(&tgt_rec, tx).await?;
+                    super::rebuild_board(tx, &tgt_rec).await?;
                     (tgt_acc, None, Some(tgt_id), None)
                 }
                 "cost_center" => {
@@ -864,25 +897,6 @@ impl AccountAssetSettlement {
         )
         .await?;
 
-        let rem_unsettled: Decimal = tx
-            .query(
-                "SELECT COALESCE(SUM(amount - settled_amount), 0) \
-                 FROM account_asset_cip_line WHERE asset_id = $1",
-                &[&cip_id],
-            )
-            .await?[0]
-            .try_get(0)
-            .map_err(db)?;
-        if rem_unsettled <= Decimal::ZERO {
-            tx.execute(
-                "UPDATE account_asset SET state = 'settled', write_uid = $2, \
-                        write_date = now() AT TIME ZONE 'UTC' \
-                 WHERE id = $1",
-                &[&cip_id, &uid],
-            )
-            .await?;
-        }
-
         tx.invalidate_records(
             doc.as_records(),
             Some(&[
@@ -894,17 +908,7 @@ impl AccountAssetSettlement {
             ]),
         )
         .await?;
-        tx.invalidate_model(
-            "account.asset",
-            Some(&[
-                "state",
-                "cip_accumulated_amount",
-                "cip_settled_amount",
-                "cip_unsettled_amount",
-                "value_residual",
-            ]),
-        )
-        .await
+        super::cip::refresh_projects(tx, &[cip_id]).await
     }
 
     /// Reverses a posted CIP settlement if none of the capitalized assets have posted incompatible
@@ -1044,19 +1048,11 @@ impl AccountAssetSettlement {
                         "Cannot reverse this CIP settlement because the target existing Fixed Asset is already disposed or closed. Use Undo Disposal, Reopen Asset or Undo Last Depreciation on that asset first.",
                     ));
                 }
-                let posted_dep: Decimal = tx
-                    .query(
-                        "SELECT COALESCE(SUM(amount), 0) FROM account_asset_depreciation_line \
-                         WHERE asset_id = $1 AND state = 'posted'",
-                        &[&tid],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db)?;
+                let taken = super::depreciated(tx, tid).await?;
                 let reduced_depreciable = cur_orig - amount - salvage;
-                if reduced_depreciable < posted_dep {
+                if reduced_depreciable < taken {
                     return Err(Error::user(format!(
-                        "Cannot reverse this CIP settlement: target asset has already posted {posted_dep} depreciation, exceeding its reduced depreciable value ({reduced_depreciable}). Use Undo Last Depreciation on that asset first."
+                        "Cannot reverse this CIP settlement: the target asset is already depreciated by {taken}, exceeding its reduced depreciable value ({reduced_depreciable}). Use Undo Last Depreciation on that asset first."
                     )));
                 }
             }
@@ -1099,33 +1095,7 @@ impl AccountAssetSettlement {
                     env.records("account.asset")?.browse([tid])?.try_into()?;
                 tx.invalidate_records(tgt_rec.as_records(), Some(&["original_value"]))
                     .await?;
-                // Recompute draft schedule lines if remaining depreciable > 0; otherwise clear drafts.
-                let check_rows = tx
-                    .query(
-                        "SELECT original_value, COALESCE(salvage_value, 0) FROM account_asset WHERE id = $1",
-                        &[&tid],
-                    )
-                    .await?;
-                let new_orig: Decimal = check_rows[0].try_get(0).map_err(db)?;
-                let salvage: Decimal = check_rows[0].try_get(1).map_err(db)?;
-                let posted_dep: Decimal = tx
-                    .query(
-                        "SELECT COALESCE(SUM(amount), 0) FROM account_asset_depreciation_line \
-                         WHERE asset_id = $1 AND state = 'posted'",
-                        &[&tid],
-                    )
-                    .await?[0]
-                    .try_get(0)
-                    .map_err(db)?;
-                if new_orig - salvage - posted_dep > Decimal::ZERO {
-                    AccountAsset::action_compute_depreciation_board(&tgt_rec, tx).await?;
-                } else {
-                    tx.execute(
-                        "DELETE FROM account_asset_depreciation_line WHERE asset_id = $1 AND state = 'draft'",
-                        &[&tid],
-                    )
-                    .await?;
-                }
+                super::rebuild_board(tx, &tgt_rec).await?;
             }
         }
 

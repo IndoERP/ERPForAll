@@ -9,6 +9,8 @@
 )]
 #[path = "../../erp-cli/tests/support/accounting.rs"]
 mod accounting;
+#[path = "asset_register/projects.rs"]
+mod projects;
 
 use accounting::*;
 use erp_addon_reporting::runtime;
