@@ -254,6 +254,12 @@ async fn differences_and_readers() {
             .await
             .unwrap_or_else(|error| panic!("{model}: {error}"));
     }
+    let form = vec![Value::list([Value::False, Value::str("form")])];
+    let contact = test_get_views(&env, &mut tx, "res.partner", form, 32 * 1024 * 1024)
+        .await
+        .unwrap();
+    let contact = erp_sdk::serde_json::to_string(&contact).unwrap();
+    assert!(contact.contains("trading_partner_company_id"));
     let period = (d(2024, 1, 1), d(2024, 6, 30));
     let run = executed(&env, &mut tx, group, "First half", period).await;
     let matrix = report(&env, &mut tx, "report_ic_reconciliation", &both, half_year).await;

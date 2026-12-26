@@ -13,7 +13,7 @@ use erp_sdk::prelude::*;
 use super::rates::{EARLIER_PROFIT, RunRates};
 use super::{
     AccountConsolidationGroup, db, default_fs_code_for_account_type, ensure_group_company_access,
-    reopen_runs, strip_default_context,
+    partner_company_sql, reopen_runs, strip_default_context,
 };
 
 fn quantize_inc(value: Decimal, inc: &Increment) -> Result<Decimal> {
@@ -993,7 +993,6 @@ impl AccountConsolidationRun {
 
             // Read posted journal item balances for this unit:
             // - Exclude journal groups (e.g. tax-only/excluded journals) via j.journal_group_id IS NULL
-            // - Use LATERAL LIMIT 1 on res_company.partner_id to prevent duplicate-row fan-out
             // - Balance sheet accounts (include_initial_balance = true): cumulative <= date_to
             // - P&L accounts (include_initial_balance = false): period [date_from, date_to]
             // - Prior-year P&L (date < date_from) rolls into Retained Earnings!
@@ -1017,28 +1016,31 @@ impl AccountConsolidationRun {
             }
             let rows = tx
                 .query(
-                    "SELECT l.account_id::int8, a.account_type::text, \
-                            COALESCE(l.trading_partner_company_id, p.trading_partner_company_id, rc.id)::int8, \
-                            CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
-                                 WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
-                                 THEN date_trunc('month', l.date)::date \
-                                 ELSE $3 END, \
-                            SUM(CASE WHEN COALESCE(a.include_initial_balance, true) THEN l.balance \
-                                     WHEN l.date >= $2 THEN l.balance ELSE 0 END), \
-                            SUM(CASE WHEN NOT COALESCE(a.include_initial_balance, true) AND l.date < $2 \
-                                     THEN l.balance ELSE 0 END) \
-                     FROM account_move_line l \
-                     JOIN account_move m ON m.id = l.move_id \
-                     JOIN account_journal j ON j.id = m.journal_id \
-                     JOIN account_account a ON a.id = l.account_id \
-                     LEFT JOIN res_partner p ON p.id = l.partner_id \
-                     LEFT JOIN LATERAL ( \
-                         SELECT id FROM res_company WHERE partner_id = l.partner_id ORDER BY id LIMIT 1 \
-                     ) rc ON TRUE \
-                     WHERE l.company_id = $1 AND l.parent_state = 'posted' \
-                       AND j.journal_group_id IS NULL \
-                       AND l.date <= $3 AND a.account_type <> 'off_balance' \
-                     GROUP BY 1, 2, 3, 4",
+                    &format!(
+                        "SELECT t.account_id::int8, t.account_type::text, \
+                                COALESCE(t.tagged, {})::int8, t.day, SUM(t.balance), SUM(t.earlier) \
+                         FROM ( \
+                             SELECT l.account_id, a.account_type, \
+                                    l.trading_partner_company_id AS tagged, l.partner_id, \
+                                    CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
+                                         WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
+                                         THEN date_trunc('month', l.date)::date \
+                                         ELSE $3 END AS day, \
+                                    SUM(CASE WHEN COALESCE(a.include_initial_balance, true) \
+                                                  OR l.date >= $2 THEN l.balance ELSE 0 END) AS balance, \
+                                    SUM(CASE WHEN NOT COALESCE(a.include_initial_balance, true) \
+                                                  AND l.date < $2 THEN l.balance ELSE 0 END) AS earlier \
+                             FROM account_move_line l \
+                             JOIN account_move m ON m.id = l.move_id \
+                             JOIN account_journal j ON j.id = m.journal_id \
+                             JOIN account_account a ON a.id = l.account_id \
+                             WHERE l.company_id = $1 AND l.parent_state = 'posted' \
+                               AND j.journal_group_id IS NULL \
+                               AND l.date <= $3 AND a.account_type <> 'off_balance' \
+                             GROUP BY 1, 2, 3, 4, 5 \
+                         ) t GROUP BY 1, 2, 3, 4",
+                        partner_company_sql("t.partner_id")
+                    ),
                     &[&unit.company_id, &date_from, &date_to, &daily, &foreign],
                 )
                 .await?;

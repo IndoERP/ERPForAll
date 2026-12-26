@@ -196,6 +196,36 @@ async fn workflow() {
             .await
             .is_err()
     );
+    // An owner may be a contact person of the issuer, but not of another group company.
+    let own = tx
+        .query(
+            "SELECT partner_id::int8 FROM res_company WHERE id = $1",
+            &[&main],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    for (firm, accepted) in [(own, true), (p1, false)] {
+        let checked = tx
+            .savepoint(async |tx| {
+                let person = partner(tx, "Owner C", None).await;
+                let parent = RawVals::new().set_cell("parent_id", Cell::Id(firm));
+                let contacts = tx.env().records("res.partner").unwrap();
+                let person_record = contacts.browse([person]).unwrap();
+                person_record.write(tx, parent).await.unwrap();
+                let register = register(tx, main, 11, vec![owner(person, None, 100, 0)]).await;
+                action(tx, &register, "action_confirm").await?;
+                Err::<(), _>(Error::user("confirmed"))
+            })
+            .await
+            .unwrap_err();
+        let expected = if accepted {
+            "confirmed"
+        } else {
+            "holds the shares privately"
+        };
+        assert!(checked.message().contains(expected), "{checked}");
+    }
     let holding = old.related(&mut tx, "holding_ids").await.unwrap();
     assert!(
         tx.savepoint(async |tx| holding
