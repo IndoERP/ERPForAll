@@ -815,8 +815,7 @@ fn without_mail_a_request_is_not_sent_and_its_text_keeps_our_estimate() {
         drop(tx);
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         tx.execute(
-            "UPDATE purchase_order SET amount_total=11100000,
-                    currency_id=(SELECT id FROM res_currency WHERE name='IDR') WHERE id=$1::bigint",
+            "UPDATE purchase_order SET amount_total=11100000 WHERE id=$1::bigint",
             &[&order],
         )
         .await
@@ -836,6 +835,7 @@ fn without_mail_a_request_is_not_sent_and_its_text_keeps_our_estimate() {
         };
         assert!(body.contains("our Request for Quotation PO"), "{body}");
         assert!(!body.contains("11,100,000"), "{body}");
+        assert!(!body.contains("11100000"), "{body}");
         let request = tx
             .env()
             .records("purchase.order")

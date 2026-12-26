@@ -96,6 +96,7 @@ async fn shop() -> Shop {
         installed.post_commit
     );
     let orm = installed.orm;
+    super::admin_user(&orm).await;
     let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
         .await
         .unwrap();
