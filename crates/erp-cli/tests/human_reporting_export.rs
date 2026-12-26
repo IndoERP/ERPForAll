@@ -729,6 +729,15 @@ async fn acceptance(browser_replay: bool) {
             .as_bytes(),
     );
     assert_eq!(csv.status, 422, "{}", csv.text());
+    let all = post(
+        port,
+        Some(&admin),
+        &[],
+        json!({"report": report, "options": {}, "format": "xlsx", "all_rows": "yes"})
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(all.status, 422, "{}", all.text());
 
     // a caller who may not read the definition gets the ordinary refusal and no file
     let denied = post(port, Some(&portal), &[], &request("xlsx"));
