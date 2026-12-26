@@ -16,6 +16,8 @@ The first implementation deliberately checks open inventory, allowance and work 
 
 ## Differences between receipt and vendor bill
 
+Open the bill in **Accounting → Accounting → Inventory Valuation → Inventory Bill Clearing**. **Review price difference** prepares a cost adjustment for each open receipt, and another Accounting Manager approves it. The goods can move on in the meantime. The adjustment is posted on its own date while the product's valuation has no later movement and the inventory period is open. After that it is posted on the day of approval. The part that belongs to goods already gone is posted to their cost of sales. The same dates apply to the requests of a landed cost.
+
 A vendor return leaves the clearing account at the price that was billed, with the posted differences of the returned units. A vendor credit for the same quantity and price then settles it.
 
 ## Invoice-date expenses

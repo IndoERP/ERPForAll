@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::{
     allowance::{self, Pool},
-    check_open_period, db,
+    check_open_period, closed_through, db,
 };
 use crate::{
     costing::{self, Method},
     ledger,
     profile::{self, PostingProfile},
 };
+use erp_addon_account::fiscal::{PeriodVerdict, WriteClass, period_admission};
 use erp_sdk::{
     money::{ExactRatio, Increment, RoundingMode},
     prelude::*,
@@ -38,6 +39,44 @@ struct Document {
     linked_offset: Option<i64>,
 }
 
+/// A receipt cost correction can wait for its approval while the goods move on. It keeps its own
+/// date as long as nothing stands in the way. Once the pool moved, was measured or closed after that
+/// date, or the fiscal period is locked, it is posted on the day of the approval.
+async fn correction_date(
+    tx: &mut Transaction,
+    company: i64,
+    receipt: Option<i64>,
+    prepared: Date,
+) -> Result<Date> {
+    let rows=tx.query("SELECT p.book_id,p.product_id,p.cost_site_id,p.last_date,(now() AT TIME ZONE COALESCE(NULLIF(c.tz,''),'UTC'))::date
+        FROM stock_cost_distribution d JOIN res_company c ON c.id=d.company_id
+        JOIN stock_cost_pool p ON p.company_id=d.company_id AND p.book_id=d.book_id AND p.product_id=d.product_id AND p.cost_site_id IS NOT DISTINCT FROM d.cost_site_id
+        WHERE d.id=$1 AND d.company_id=$2",&[&receipt,&company]).await?;
+    let Some(pool) = rows.first() else {
+        return Ok(prepared);
+    };
+    let (book, product, site) = (
+        pool.try_get(0).map_err(db)?,
+        pool.try_get(1).map_err(db)?,
+        pool.try_get(2).map_err(db)?,
+    );
+    let last: Date = pool.try_get(3).map_err(db)?;
+    let locked = period_admission(tx, WriteClass::Stock, &[(company, prepared)])
+        .await?
+        .iter()
+        .any(|p| !p.is_open() && !matches!(p, PeriodVerdict::NoPeriod { .. }));
+    if last <= prepared
+        && !locked
+        && closed_through(tx, company, book, product, site, prepared)
+            .await?
+            .is_none()
+    {
+        return Ok(prepared);
+    }
+    let today: Date = pool.try_get(4).map_err(db)?;
+    Ok(today.max(last).max(prepared))
+}
+
 pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<()> {
     let env = records.env();
     tx.flush().await?;
@@ -46,7 +85,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
     // document after locking: an editable draft may have moved to another valuation unit.
     let scope = tx
         .query(
-            "SELECT company_id,product_id,date,state FROM stock_cost_adjustment WHERE id=$1",
+            "SELECT company_id,product_id,date,state,kind,receipt_id FROM stock_cost_adjustment WHERE id=$1",
             &[&id],
         )
         .await?;
@@ -58,7 +97,14 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
     }
     let company: i64 = scope.try_get(0).map_err(db)?;
     let product: i64 = scope.try_get(1).map_err(db)?;
-    let date: Date = scope.try_get(2).map_err(db)?;
+    let prepared: Date = scope.try_get(2).map_err(db)?;
+    let date = match scope.try_get::<_, &str>(4).map_err(db)? {
+        "landed_cost" | "downstream_cost" => {
+            let receipt = scope.try_get(5).map_err(db)?;
+            correction_date(tx, company, receipt, prepared).await?
+        }
+        _ => prepared,
+    };
     let _: () = env
         .records("account.fiscal.period")?
         .call(tx, "_admit_inventory_cost", (company, date))
@@ -77,7 +123,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
             "A submitted adjustment must be approved by someone other than its preparer.",
         ));
     }
-    let d = Document {
+    let mut d = Document {
         id,
         company: row.try_get(1).map_err(db)?,
         product: row.try_get(2).map_err(db)?,
@@ -131,10 +177,18 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
             "Period closing calculates its own amount.",
         ));
     }
-    if (company, product, date) != (d.company, d.product, d.date) {
+    if (company, product, prepared) != (d.company, d.product, d.date) {
         return Err(Error::validation(
             "The adjustment was edited while approval was pending. Review it again.",
         ));
+    }
+    if date != prepared {
+        tx.execute(
+            "UPDATE stock_cost_adjustment SET date=$2 WHERE id=$1",
+            &[&id, &date],
+        )
+        .await?;
+        d.date = date;
     }
     crate::billing::check_variance_source(tx, d.id).await?;
     let operation = match d.kind.as_str() {

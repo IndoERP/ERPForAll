@@ -384,3 +384,95 @@ fn a_vendor_return_undoes_the_approved_price_difference_of_the_units_it_takes_ba
         }
     });
 }
+
+#[test]
+fn a_price_difference_waiting_for_approval_follows_the_goods_that_moved_on() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        let prepared = b.travel(&mut tx, "Pacific/Pago_Pago").await;
+        let (order, receipt) = b.order(&mut tx, 10).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b.bill(&mut tx, &order, 110_000).await;
+        let request = b.review(&mut tx, &bill).await;
+        // The bill is dated in the time zone of its user. Take the business day of the company.
+        tx.execute(
+            "UPDATE stock_cost_adjustment SET date=$2 WHERE id=$1",
+            &[&request.int().unwrap(), &prepared],
+        )
+        .await
+        .unwrap();
+        let approval = b.travel(&mut tx, "Pacific/Kiritimati").await;
+        assert!(approval > prepared);
+        b.deliver(&mut tx, &receipt).await;
+        b.approve(&mut tx, &request).await;
+        assert_eq!(
+            request.cell(&mut tx, "date").await.unwrap(),
+            Cell::Date(approval)
+        );
+        let entry: Date = tx
+            .query(
+                "SELECT m.date FROM stock_cost_adjustment a JOIN account_move m ON m.id=a.account_move_id
+                 WHERE a.id=$1 AND a.state='posted'",
+                &[&request.int().unwrap()],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(entry, approval);
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 990_000),
+                ("goods received", b.clearing, 0),
+                ("variance", b.variance, 0),
+                ("cost of sales", b.cost, 110_000),
+            ],
+        )
+        .await;
+
+        // The month of the request was locked while it waited, and nothing moved after it.
+        let (order, receipt) = b.order(&mut tx, 1).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b.bill(&mut tx, &order, 120_000).await;
+        let request = b.review(&mut tx, &bill).await;
+        let id = request.int().unwrap();
+        let earlier = Date::from_days(approval.days() - 62);
+        tx.env()
+            .records("account.fiscal.period")
+            .unwrap()
+            .call::<_, ()>(&mut tx, "_admit_inventory_cost", (b.f.company, earlier))
+            .await
+            .unwrap();
+        for (sql, key) in [
+            (
+                "UPDATE account_fiscal_period SET stock_lock_status='stock_locked'
+                 WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to",
+                b.f.company,
+            ),
+            ("UPDATE stock_cost_adjustment SET date=$2 WHERE id=$1", id),
+            (
+                "UPDATE stock_cost_pool SET last_date=$2 WHERE product_id=$1",
+                b.f.item,
+            ),
+        ] {
+            assert_eq!(
+                tx.execute(sql, &[&key, &earlier]).await.unwrap(),
+                1,
+                "{sql}"
+            );
+        }
+        b.approve(&mut tx, &request).await;
+        assert_eq!(
+            request.cell(&mut tx, "date").await.unwrap(),
+            Cell::Date(approval)
+        );
+        assert_eq!(posted(&mut tx, b.clearing).await, Decimal::ZERO);
+        assert_eq!(posted(&mut tx, b.stock).await, whole(1_110_000));
+    });
+}
