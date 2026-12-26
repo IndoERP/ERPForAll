@@ -669,9 +669,19 @@ impl AccountBudget {
         set_budget_state(this, tx, "draft").await
     }
 
+    /// Records the purchases approved before these budgets were active, or missed since. Purchase
+    /// extends it; an addon without purchases has none.
+    #[method]
+    async fn _record_earlier_purchases(
+        _this: &RecordSet<AccountBudget>,
+        _tx: &mut Transaction,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// Recomputes `committed_amount`, `practical_amount`, `theoretical_amount`, `percentage`,
-    /// and `avc_status` on every line of this budget from open PO commitments and posted GL /
-    /// analytic items (respecting Cost Center hierarchy subtrees).
+    /// and `avc_status` on every line of this budget from requests, purchase orders and posted
+    /// GL / analytic items (respecting Cost Center hierarchy subtrees).
     #[method]
     #[rpc(effect = write)]
     pub async fn action_refresh_practical(
@@ -680,6 +690,9 @@ impl AccountBudget {
     ) -> Result<()> {
         crate::require_feature(tx, crate::BUDGET_AVC_GROUP).await?;
         this.as_records().check_access(tx, Operation::Write).await?;
+        this.as_records()
+            .call::<_, ()>(tx, "_record_earlier_purchases", ())
+            .await?;
         let bids = this.as_records().ids();
         let line_rows = tx
             .query(

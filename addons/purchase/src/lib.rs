@@ -18,6 +18,7 @@ mod bill_history;
 mod bill_origins;
 mod bill_source_review;
 pub mod billing;
+mod budget;
 mod deposit;
 mod direct_bill;
 mod direct_bill_integrity;

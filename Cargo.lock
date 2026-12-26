@@ -2083,6 +2083,7 @@ dependencies = [
  "erp-testkit",
  "tokio",
  "toml 0.8.23",
+ "tracing",
 ]
 
 [[package]]

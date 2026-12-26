@@ -13,7 +13,10 @@ pub use crate::product_accounts::expected_bill_accounts;
 use allocation::Basis;
 use erp_addon_analytic::dimensions::{Share, parse_distribution};
 use erp_sdk::serde_json::{Value as Json, json};
-pub use procurement::{ReservationRequest, sync_pre_po_reservations, sync_procurement_exposure};
+pub use procurement::{
+    ReservationRequest, record_procurement_exposure, sync_pre_po_reservations,
+    sync_procurement_exposure,
+};
 
 /// Group allowed to bypass Hard-Stop AVC budget refusals for authorized overrides.
 pub const BUDGET_OVERRIDE_GROUP: &str = "account.group_budget_override";

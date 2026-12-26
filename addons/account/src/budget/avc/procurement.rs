@@ -372,6 +372,27 @@ pub async fn sync_procurement_exposure(
     reservations: &[ReservationRequest],
     commitments: &[CommitmentRequest],
 ) -> Result<()> {
+    apply_exposure(tx, env, reservations, commitments, true).await
+}
+
+/// Record orders and requests that were approved before their budget. They are obligations
+/// already, so a line that they exceed shows its status and nothing is refused.
+pub async fn record_procurement_exposure(
+    tx: &mut Transaction,
+    env: &Env,
+    reservations: &[ReservationRequest],
+    commitments: &[CommitmentRequest],
+) -> Result<()> {
+    apply_exposure(tx, env, reservations, commitments, false).await
+}
+
+async fn apply_exposure(
+    tx: &mut Transaction,
+    env: &Env,
+    reservations: &[ReservationRequest],
+    commitments: &[CommitmentRequest],
+    enforce: bool,
+) -> Result<()> {
     if reservations.is_empty() && commitments.is_empty() {
         return Ok(());
     }
@@ -423,6 +444,20 @@ pub async fn sync_procurement_exposure(
         ));
     }
     tx.flush().await?;
+    if enforce {
+        // A budget that is approved at this moment counts the documents it can see. This write
+        // makes one of the two calls start again, so that the budget cannot miss this document.
+        let dates: Vec<Date> = sources.iter().map(|(_, src)| src.date).collect();
+        tx.execute(
+            "UPDATE account_budget b SET write_date=b.write_date
+             WHERE b.company_id=ANY($1::int8[]) AND b.state IN ('draft','confirm')
+               AND COALESCE(b.budget_type,'opex') IN ('opex','capex') AND EXISTS (
+                   SELECT 1 FROM account_budget_line l JOIN unnest($2::date[]) AS d(day)
+                   ON d.day BETWEEN l.date_from AND l.date_to WHERE l.budget_id=b.id)",
+            &[&companies, &dates],
+        )
+        .await?;
+    }
     let locked = tx.query("SELECT l.id::int8 FROM account_budget_line l JOIN account_budget b ON b.id=l.budget_id
               WHERE b.company_id=ANY($1::int8[]) AND COALESCE(b.budget_type,'opex') IN ('opex','capex')
               AND (b.state='validate'
@@ -528,11 +563,12 @@ pub async fn sync_procurement_exposure(
     if changes.is_empty() {
         return Ok(());
     }
-    let can_override = enabled && has_override_right(tx, env).await?;
+    let enforce = enforce && enabled;
+    let can_override = enforce && has_override_right(tx, env).await?;
     let mut suffixes = BTreeMap::new();
     for (&line, &delta) in deltas
         .iter()
-        .filter(|(_, delta)| enabled && **delta > Decimal::ZERO)
+        .filter(|(_, delta)| enforce && **delta > Decimal::ZERO)
     {
         let verdict = verdict_on_change(tx, line, Decimal::ZERO, delta).await?;
         let (suffix, warning) = match verdict {

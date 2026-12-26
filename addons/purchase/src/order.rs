@@ -1456,7 +1456,7 @@ async fn reconcile_procurement(
     if order_ids.is_empty() {
         return Ok(());
     }
-    let (requests, request_lines) = order_exposure(tx, env, order_ids, cancelling).await?;
+    let (requests, request_lines) = order_exposure(tx, env, order_ids, cancelling, true).await?;
     let reservations =
         request_reservations(tx, env, &request_lines, confirming, cancelling).await?;
     erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
@@ -1483,6 +1483,20 @@ async fn reconcile_procurement(
     Ok(())
 }
 
+/// Record orders and approved request lines that their budget missed, without refusing any.
+pub(crate) async fn record_earlier_exposure(
+    tx: &mut Transaction,
+    env: &Env,
+    order_ids: &[i64],
+    request_lines: &[i64],
+) -> Result<()> {
+    let (orders, mut lines) = order_exposure(tx, env, order_ids, &[], false).await?;
+    lines.extend(request_lines);
+    let reservations = request_reservations(tx, env, &lines, &[], &[]).await?;
+    erp_addon_account::budget::avc::record_procurement_exposure(tx, env, &reservations, &orders)
+        .await
+}
+
 async fn request_reservations(
     tx: &mut Transaction,
     env: &Env,
@@ -1497,12 +1511,13 @@ async fn request_reservations(
 }
 
 /// The amount of every order item in company currency, and the request lines that the items
-/// convert.
+/// convert. `open_centers` refuses a cost center that is closed to new commitments.
 async fn order_exposure(
     tx: &mut Transaction,
     env: &Env,
     order_ids: &[i64],
     cancelling: &[i64],
+    open_centers: bool,
 ) -> Result<(
     Vec<erp_addon_account::budget::avc::CommitmentRequest>,
     BTreeSet<i64>,
@@ -1577,7 +1592,7 @@ async fn order_exposure(
             None => erp_addon_base::company_calendar::business_date(tx, cid).await?,
         };
         let releasing = cancelling.contains(&r.try_get::<_, i64>(11).map_err(db)?);
-        if !releasing {
+        if open_centers && !releasing {
             if let Some(raw) = &analytic_distribution {
                 let shares = erp_addon_analytic::dimensions::parse_distribution(Some(raw), cc_id)?;
                 erp_addon_analytic::dimensions::validate_distribution(
