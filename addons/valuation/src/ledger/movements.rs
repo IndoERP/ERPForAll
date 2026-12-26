@@ -300,7 +300,7 @@ async fn process_book(
     crate::adjustment::check_open_period(tx, m.company, p.book_id, m.product, u.site, m.date)
         .await?;
     let (cur, inc) = currency(tx, m.company).await?;
-    let balance = u.balance(tx, m.date, &p.method).await?;
+    let balance = u.balance(tx, Some(m.date), &p.method).await?;
     let mut po_line = None;
     let mut foreign = None;
     let mut std = None;
@@ -687,7 +687,7 @@ async fn transfer(
     }
     crate::adjustment::check_open_period(tx, to.company, to.book, to.product, to.site, m.date)
         .await?;
-    let target = to.balance(tx, m.date, &dest.method).await?;
+    let target = to.balance(tx, Some(m.date), &dest.method).await?;
     let result = deplete(tx, m, method, from, prior, inc).await?;
     let v = result.value;
     let dest_value = if method == costing::Method::Standard {

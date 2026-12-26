@@ -14,6 +14,10 @@ A new book needs a **Cost variance** account under every costing method. A vendo
 
 The first implementation deliberately checks open inventory, allowance and work in progress conservatively across the book or company. Reconcile these accounts before a change. Change a balance-bearing account on the company business date so a balance cannot accumulate between validation and a future switch. The immutable log shows the actor, UTC time, changed fields, effective date and reason. Unpublishing is available only while the configuration is unused. Resolve any outstanding clearing amounts and review future assignments before enabling a new posting policy.
 
+## Openings and dates of cost adjustments
+
+The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.
+
 ## Differences between receipt and vendor bill
 
 A receipt enters stock at the unit price that the purchase line has at that moment. A price changed between two receipts applies to the goods that still arrive. Earlier receipts keep their value. A bill at another price leaves the difference in the receipt clearing account.

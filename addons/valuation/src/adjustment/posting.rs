@@ -220,9 +220,11 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
         check_open_period(tx, d.company, p.book_id, d.product, site, d.date).await?;
     }
     let last=tx.query("SELECT quantity,value,last_date,method,asset_account_id FROM stock_cost_pool WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 FOR UPDATE",&[&d.company,&p.book_id,&d.product,&site]).await?;
+    let last_date: Option<Date> = last.first().map(|r| r.try_get(2).map_err(db)).transpose()?;
     let (on_hand, gross): (Decimal, Decimal) = match last.first() {
         Some(r) => {
-            if r.try_get::<_, Date>(2).map_err(db)? > d.date {
+            // An opening comes before everything else, whatever was posted in the meantime.
+            if !is_opening && last_date > Some(d.date) {
                 return Err(Error::validation(
                     "Later inventory postings exist. Reconcile in the current open period.",
                 ));
@@ -254,7 +256,8 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
                     "Specific identification requires one lot or serial per opening. Other costing methods use total owned stock.",
                 ));
             }
-            if !last.is_empty() && (d.lot.is_none() || !tx.query("SELECT 1 FROM stock_cost_distribution WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 AND (event NOT IN ('opening','opening_import') OR lot_id IS NOT DISTINCT FROM $5) LIMIT 1",&[&d.company,&p.book_id,&d.product,&site,&d.lot]).await?.is_empty()) {
+            // A standard price approved before the opening moved no goods.
+            if !tx.query("SELECT 1 FROM stock_cost_distribution WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 AND CASE WHEN event IN ('opening','opening_import') THEN lot_id IS NOT DISTINCT FROM $5 ELSE quantity<>0 END LIMIT 1",&[&d.company,&p.book_id,&d.product,&site,&d.lot]).await?.is_empty() {
                 return Err(Error::validation("Opening stock must precede movements, and may be entered only once per valuation unit or identified lot."));
             }
             if d.qty <= Decimal::ZERO || d.amount < Decimal::ZERO {
@@ -287,7 +290,25 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
                 let counter = p.opening_id.ok_or_else(|| {
                     Error::validation("Configure the opening inventory clearing account.")
                 })?;
-                (d.qty, value, vec![(p.asset_id, value), (counter, -value)])
+                let standard = if mode == Method::Standard {
+                    let day = last_date.map_or(d.date, |last| last.max(d.date));
+                    super::standard_at(tx, d.company, p.book_id, d.product, site, day).await?
+                } else {
+                    None
+                };
+                let mut entries = vec![(counter, -value)];
+                let stock = if standard.is_some() {
+                    let booked = costing::receipt(mode, d.qty, value, standard, inc)?;
+                    let variance = p.variance_id.ok_or_else(|| {
+                        Error::validation("Configure the standard cost variance account.")
+                    })?;
+                    entries.push((variance, booked.variance));
+                    booked.inventory_value
+                } else {
+                    value
+                };
+                entries.push((p.asset_id, stock));
+                (d.qty, stock, entries)
             }
         }
         "standard_revaluation" => {

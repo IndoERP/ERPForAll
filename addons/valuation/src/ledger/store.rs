@@ -34,14 +34,20 @@ impl Unit {
             site: if p.per_site { site } else { None },
         })
     }
-    pub async fn balance(self, tx: &mut Transaction, date: Date, method: &str) -> Result<Balance> {
+    /// The present balance for an entry on `date`, or for one that belongs before later entries.
+    pub async fn balance(
+        self,
+        tx: &mut Transaction,
+        date: Option<Date>,
+        method: &str,
+    ) -> Result<Balance> {
         let rows=tx.query("SELECT quantity,value,last_date,method,asset_account_id FROM stock_cost_pool WHERE company_id=$1 AND book_id=$2 AND product_id=$3 AND cost_site_id IS NOT DISTINCT FROM $4 FOR UPDATE",&[&self.company,&self.book,&self.product,&self.site]).await?;
         let Some(r) = rows.first() else {
             return Ok(Balance::default());
         };
         let qty: Decimal = r.try_get(0).map_err(decode)?;
         let previous: Date = r.try_get(2).map_err(decode)?;
-        if previous > date {
+        if date.is_some_and(|date| previous > date) {
             return Err(Error::validation(
                 "This valuation unit already has later postings. Use an adjustment in an open period.",
             ));
@@ -241,7 +247,7 @@ impl Posting<'_> {
                 ],
             )
             .await?;
-        tx.execute("INSERT INTO stock_cost_pool(company_id,book_id,product_id,cost_site_id,quantity,value,last_date,method,asset_account_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (company_id,book_id,product_id,cost_site_id) DO UPDATE SET quantity=excluded.quantity,value=excluded.value,last_date=excluded.last_date,method=excluded.method,asset_account_id=excluded.asset_account_id",
+        tx.execute("INSERT INTO stock_cost_pool(company_id,book_id,product_id,cost_site_id,quantity,value,last_date,method,asset_account_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (company_id,book_id,product_id,cost_site_id) DO UPDATE SET quantity=excluded.quantity,value=excluded.value,last_date=greatest(stock_cost_pool.last_date,excluded.last_date),method=excluded.method,asset_account_id=excluded.asset_account_id",
            &[&u.company,&u.book,&u.product,&u.site,&qty,&value,&self.date,&self.method,&self.asset]).await?;
         // The pool is maintained in SQL, outside the catalog's computed dependencies.
         tx.invalidate_model("product.product", Some(&["inventory_cost"]))

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Receipts, vendor bills, returns and credits of one product, followed to the ledger balances.
+#[path = "cost_dates.rs"]
+mod cost_dates;
 use super::*;
 use erp_sdk::jobs::{StepArgs, StepOutcome};
 
