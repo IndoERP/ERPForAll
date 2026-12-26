@@ -44,6 +44,7 @@ ERPForAll provides a built-in **Import / Export** menu on list views so teams ca
 5. **Commit Records (`Import`)**:
    * Click **Import** to create or update the records in one validated batch. A row with the External ID (`id`) of an existing record updates it. Once complete, ERPForAll shows the imported count and refreshes the list view automatically.
 
+<a id="records-with-lines"></a>
 ### Records with lines
 
 Put an order and its lines in one file with columns such as `id`, `partner_id`, `order_line/id`, `order_line/product_id` and `order_line/price_unit`. The first row holds the order and its first line. On the rows of its other lines leave the order's own columns empty, also `id`.

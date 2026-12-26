@@ -8,7 +8,7 @@ kind: "task"
 module: "base"
 version: "next"
 lang: "id"
-source_hash: "24cac396b4d683d26f6a595276f5ee9cd3f182e63e85ba6c516092a9b3c88d05"
+source_hash: "3029c8f1e850042dd5b2cc33de94a7c9a56956c631b7989b4b35d7d95ff0d037"
 models: []
 rpc: []
 spec_ids: []
@@ -48,11 +48,11 @@ Anda dapat membuka pengaturan dari aplikasi **Settings** atau langsung lewat **C
 
 Dari menu atas **Settings**, buka **Users & Companies**:
 
-1. **Users** (**Settings → Users & Companies → Users**): Membuat akun pengguna internal, menetapkan perusahaan yang diizinkan, perusahaan bawaan, serta peran akses per aplikasi (misalnya Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer). Setiap pengguna baru juga mendapat kontak dengan nama dan alamat emailnya, yang tampil sebagai penulis pesannya.
+1. **Users** (**Settings → Users & Companies → Users**): Membuat akun pengguna internal, menetapkan perusahaan yang diizinkan, perusahaan bawaan, serta peran akses per aplikasi (misalnya Accounting Read-Only vs Accountant, Purchase User vs Administrator, HR User vs Officer). Setiap pengguna baru juga mendapat kontak dengan nama dan alamat emailnya, yang tampil sebagai penulis pesannya. **Time Zone** menentukan zona waktu untuk membaca dan memasukkan tanggal serta waktu. Pengguna baru mengikuti zona perusahaan bawaan. Daftar pengguna menampilkan zona masing-masing. Jika kosong, sistem memakai UTC. Atur zona yang sesuai. Waktu yang sudah tersimpan tetap menunjuk saat yang sama dan tampil dalam zona baru.
 2. **Companies** (**Settings → Users & Companies → Companies**): Mengelola nama hukum, mata uang utama, alamat, NPWP/Tax ID, logo, dan hierarki induk/anak untuk struktur multi-perusahaan. Perubahan nama perusahaan juga memperbarui nama kontak yang tercetak pada alamat dokumen. Periksa mata uang sebelum transaksi pertama. Setelah perusahaan atau cabangnya memiliki entri jurnal, termasuk draf, mata uang tidak bisa diubah. Buat perusahaan baru untuk pembukuan dalam mata uang lain.
 3. **Groups** (**Settings → Users & Companies → Groups**): Meninjau grup fitur seperti Pelacakan Lot & Nomor Seri, Budgeting & AVC, atau Konsolidasi Grup.
 4. **Preferensi Pribadi, Konfirmasi Identitas & Ubah Kata Sandi**:
-   * Klik nama profil Anda di pojok kanan atas lalu pilih **My preferences** untuk mengganti bahasa antarmuka, tema terang/gelap/sistem, preferensi notifikasi, atau kata sandi.
+   * Klik nama profil Anda di pojok kanan atas lalu pilih **My preferences** untuk mengganti bahasa antarmuka, tema terang/gelap/sistem, preferensi notifikasi, zona waktu (di halaman **Calendar**), atau kata sandi.
    * Untuk menghubungkan klien AI, buka **Account Security → Manage MCP connections → New MCP connection**. Koneksi **Read only** memerlukan nama dan kata sandi ERP Anda. Koneksi **Read and write** dibuat dalam dua langkah:
      1. **Review access**: isi nama, lalu tulis model dan metode yang boleh dipakai klien. Tombol **Read only**, **Read, create and write**, dan **All standard methods** mengisi daftar metode, dan daftarnya tetap dapat Anda ubah. Hasil tinjauan menampilkan setiap operasi; hapus yang bertanda **Unavailable**.
      2. **Create connection**: periksa daftar yang sudah ditinjau, masukkan kata sandi ERP Anda, lalu salin token yang hanya ditampilkan sekali.
