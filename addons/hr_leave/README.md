@@ -16,6 +16,8 @@ Changing the reviewer updates pending first steps in both the form and inbox. Co
 
 Collective leave that is deducted from an allocation applies to everybody, so it can fall before enough has accrued. The balance then goes below zero and the next grants repay it first. This debt also remains after January 1 and after the end of the grant that ran short. Personal leave always needs cover: a request on a day without enough balance is refused with the missing minutes.
 
+Collective leave that has passed keeps the minutes of the working schedule and location that the employee had. A new schedule or location counts from the day of the change. When the weekly pattern of a team changes, create a new working schedule and assign it, because an edit of the intervals of a schedule also recalculates its past collective days.
+
 An HR manager can open an allocation to correct its minutes, end a monthly grant with **Valid through**, or delete it. The change is refused when it would leave approved leave without cover. An allocation keeps its employee and leave type, so delete one that was made for the wrong person and add another. An allocation with an original receipt from a restored leave history does not change.
 
 ## Import holidays

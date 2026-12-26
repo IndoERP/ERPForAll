@@ -14,6 +14,7 @@ access_request_manager,request manager,model_hr_leave_request,base.group_user,r,
 access_request_reviewer,assigned leave review,model_hr_leave_request,base.group_user,r,"[('employee_id.leave_reviewer_id','=',user.id),('state','=','submitted'),('has_approval','=',True),('hr_first','=',False)]"
 access_request_hr,request hr,model_hr_leave_request,hr.group_hr_user,cru,
 access_slot_hr,slot hr,model_hr_leave_slot,hr.group_hr_user,r,
+access_collective_debit_hr,collective leave taken,model_hr_leave_collective_debit,hr.group_hr_user,r,
 access_import_manage,import manage,model_hr_leave_import,hr.group_hr_manager,crud,"[('create_uid','=',user.id)]"
 access_history_request_hr,Historical leave requests,model_hr_leave_history_request,hr.group_hr_user,r,
 access_history_decision_hr,Historical leave decisions,model_hr_leave_history_decision,hr.group_hr_user,r,

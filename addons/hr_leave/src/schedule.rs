@@ -91,6 +91,7 @@ pub(crate) async fn fence(tx: &mut Transaction, employee: i64) -> Result<()> {
 pub(crate) struct Day {
     pub date: Date,
     pub holiday: Option<String>,
+    pub holiday_id: Option<i64>,
     pub debit: Option<i64>,
     pub work: Vec<(i64, i64)>,
     pub from: i64,
@@ -189,6 +190,7 @@ pub(crate) async fn days(
         result.push(Day {
             date: row.try_get(0).map_err(db)?,
             holiday: row.try_get(2).map_err(db)?,
+            holiday_id: row.try_get(7).map_err(db)?,
             debit: row.try_get(3).map_err(db)?,
             work,
             from: row.try_get(5).map_err(db)?,
