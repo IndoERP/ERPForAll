@@ -1280,19 +1280,24 @@ pub(crate) fn compute_writeoff_balance(difference: Decimal, inbound: bool) -> (D
     (counterpart, -counterpart)
 }
 
+/// The first miscellaneous journal of `company`, else of its nearest parent that has one, as a
+/// payment may use a parent's bank journal too ([`fits_company`]).
 async fn find_misc_journal(tx: &mut Transaction, company: i64) -> Result<i64> {
     let rows = tx
         .query(
-            "SELECT id::int8 FROM account_journal \
-             WHERE company_id = $1 AND type = 'general' AND active = true \
-             ORDER BY sequence, id LIMIT 1",
+            "SELECT j.id::int8 FROM account_journal j JOIN res_company jc ON jc.id = j.company_id \
+             CROSS JOIN res_company c WHERE c.id = $1 AND j.type = 'general' AND j.active \
+             AND c.parent_path LIKE jc.parent_path || '%' \
+             ORDER BY length(jc.parent_path) DESC, j.sequence, j.id LIMIT 1",
             &[&company],
         )
         .await?;
     rows.first()
         .ok_or_else(|| {
             Error::user(
-                "No active Miscellaneous (general) journal is configured for this company to post the payment write-off entry.",
+                "The rest is written off in a miscellaneous journal, and neither the company nor its \
+                 parent companies have an active one. Create one in Accounting, Configuration, \
+                 Journals, then pay again.",
             )
         })?
         .try_get(0)
