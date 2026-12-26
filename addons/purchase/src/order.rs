@@ -1461,18 +1461,19 @@ async fn reconcile_procurement(
         request_reservations(tx, env, &request_lines, confirming, cancelling).await?;
     erp_addon_account::budget::avc::sync_procurement_exposure(tx, env, &reservations, &requests)
         .await?;
-    if !reservations.is_empty() {
+    // A confirmed order stays editable when its account or budget changed since then.
+    if !confirming.is_empty() && !reservations.is_empty() {
         tx.flush().await?;
         let missing = tx.query("SELECT o.name::text FROM purchase_order_line l
             JOIN purchase_order o ON o.id=l.order_id
             JOIN purchase_request_line s ON s.id=l.request_line_id
-            WHERE l.order_id=ANY($1) AND NOT (l.order_id=ANY($2)) AND l.price_subtotal>0
+            WHERE l.order_id=ANY($1) AND l.price_subtotal>0
             AND s.budget_line_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM account_budget_commitment c
                 WHERE c.source_model='purchase.order.line' AND c.source_id=l.id AND c.company_id=s.company_id
                 AND COALESCE(c.matched_budget_line_id,c.budget_line_id)=s.budget_line_id
                 AND c.state IN ('open','partially_billed','closed'))
-            ORDER BY l.id LIMIT 1", &[&order_ids, &cancelling]).await?;
+            ORDER BY l.id LIMIT 1", &[&confirming]).await?;
         if let Some(row) = missing.first() {
             let order: String = row.try_get(0).map_err(db)?;
             return Err(Error::validation(format!(
