@@ -776,16 +776,31 @@ fn a_coupon_is_free_again_when_its_discount_leaves_the_order() {
         act(&mut tx, &confirmed, "action_cancel").await.unwrap();
         assert_eq!(card(&mut tx, "CARD-TEN").await, free);
 
-        // a cancelled invoice keeps the lines of the coupon, without a quantity
-        let billed = quote(&mut tx).await.with_env(env);
-        redeem(&mut tx, &billed, "CARD-TEN").await.unwrap();
-        act(&mut tx, &billed, "action_confirm").await.unwrap();
-        bill(&mut tx, &billed).await;
-        act(&mut tx, &billed, "action_cancel").await.unwrap();
-        assert_eq!(card(&mut tx, "CARD-TEN").await, free);
-        act(&mut tx, &billed, "action_draft").await.unwrap();
-        assert_eq!(reductions(&mut tx, &billed).await.len(), 2);
-        assert_eq!(amount(&mut tx, &billed, "amount_untaxed").await, dec("200"));
+        // a cancelled invoice keeps the lines of the coupon, without a quantity; a delivered
+        // quantity typed on them does not keep the order cancelled
+        for (billed, left) in [(false, 0), (true, 2)] {
+            let order = quote(&mut tx).await.with_env(env.clone());
+            redeem(&mut tx, &order, "CARD-TEN").await.unwrap();
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            if billed {
+                bill(&mut tx, &order).await;
+            }
+            for line in reductions(&mut tx, &order).await {
+                let delivered = RawVals::new().set_cell("qty_delivered", Cell::Decimal(dec("1")));
+                write(&mut tx, &line, delivered).await.unwrap();
+            }
+            act(&mut tx, &order, "action_cancel").await.unwrap();
+            assert_eq!(card(&mut tx, "CARD-TEN").await, free);
+            act(&mut tx, &order, "action_draft").await.unwrap();
+            assert_eq!(text(&mut tx, &order, "state").await, "draft");
+            let lines = reductions(&mut tx, &order).await;
+            assert_eq!(lines.len(), left);
+            for line in lines {
+                assert_eq!(amount(&mut tx, &line, "product_uom_qty").await, dec("0"));
+                assert_eq!(amount(&mut tx, &line, "qty_delivered").await, dec("0"));
+            }
+            assert_eq!(amount(&mut tx, &order, "amount_untaxed").await, dec("200"));
+        }
 
         let (first, second) = (quote(&mut tx).await.ids()[0], quote(&mut tx).await.ids()[0]);
         tx.commit().await.unwrap();

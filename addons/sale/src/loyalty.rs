@@ -919,9 +919,15 @@ pub(crate) async fn card_lines(tx: &mut Transaction, orders: &Records) -> Result
 
 /// Takes the coupons off cancelled `orders` that are quotations again: the cancellation gave their
 /// points back, and they may be on another order by now. A line on a cancelled invoice cannot be
-/// deleted, so its quantity becomes 0.
+/// deleted, so its quantity becomes 0. A delivered quantity typed on a coupon stops neither.
 pub(crate) async fn drop_cards(tx: &mut Transaction, orders: &Records) -> Result<()> {
     let lines = card_lines(tx, orders).await?;
+    lines
+        .write_base(
+            tx,
+            RawVals::new().set_cell("qty_delivered", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await?;
     let billed = tx
         .query(
             "SELECT DISTINCT sale_line_id::int8 FROM sale_invoice_item WHERE sale_line_id = ANY($1)",
