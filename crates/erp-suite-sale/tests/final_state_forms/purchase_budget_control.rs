@@ -437,6 +437,8 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
             "{refused}"
         );
         assert_eq!(stages(&mut tx, services).await, amounts(0, 600, 0));
+        // the next quotation of this vendor would otherwise join this one
+        call(&mut tx, &second, "button_cancel").await.unwrap();
         bill(&mut tx, &first, 1, 600).await;
         assert_eq!(stages(&mut tx, services).await, amounts(0, 0, 600));
 
