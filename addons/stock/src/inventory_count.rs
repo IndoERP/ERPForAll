@@ -176,6 +176,7 @@ async fn post_inventory_adjustment(
     lot_id: Option<i64>,
     package_id: Option<i64>,
     owner_id: Option<i64>,
+    current: Decimal,
     diff_product_uom: Decimal,
     note: Option<&str>,
 ) -> Result<()> {
@@ -194,7 +195,14 @@ async fn post_inventory_adjustment(
     let uom_id: i64 = uom_row.try_get(0).map_err(db_err)?;
     let is_storable: bool = uom_row.try_get(1).map_err(db_err)?;
     let tracking: String = uom_row.try_get(2).map_err(db_err)?;
-    if matches!(tracking.as_str(), "lot" | "serial") && lot_id.is_none() {
+    let counted = current + diff_product_uom;
+    // stock from before a change of the tracking mode can only be counted down, never up
+    let counts_down = match current.cmp(&Decimal::ZERO) {
+        std::cmp::Ordering::Greater => (Decimal::ZERO..=current).contains(&counted),
+        std::cmp::Ordering::Less => (current..=Decimal::ZERO).contains(&counted),
+        std::cmp::Ordering::Equal => false,
+    };
+    if matches!(tracking.as_str(), "lot" | "serial") && lot_id.is_none() && !counts_down {
         return Err(Error::validation(
             "Choose the lot or serial number for this count.",
         ));
@@ -208,9 +216,14 @@ async fn post_inventory_adjustment(
             "SELECT 1 FROM stock_lot WHERE id=$1 AND product_id=$2 AND (company_id IS NULL OR company_id=$3)",
             &[&lot,&product_id,&company_id],
         ).await?;
-        if tracking == "none" || matching.is_empty() {
+        if matching.is_empty() {
             return Err(Error::validation(
                 "Choose a lot or serial belonging to the counted product and company.",
+            ));
+        }
+        if tracking == "none" && !counts_down {
+            return Err(Error::validation(
+                "This product no longer uses lots or serial numbers. Count its stock without one.",
             ));
         }
     }
@@ -651,6 +664,7 @@ impl StockQuant {
                     lot_id,
                     package_id,
                     owner_id,
+                    quantity,
                     diff,
                     note.as_deref(),
                 )
@@ -918,6 +932,7 @@ impl StockInventoryAdjustmentNew {
                 lot_id,
                 package_id,
                 owner_id,
+                current,
                 diff,
                 note.as_deref(),
             )

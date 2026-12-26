@@ -46,6 +46,60 @@ pub struct StockProductTracking {
 
 #[methods(ProductTemplate, addon = "stock")]
 impl StockProductTracking {
+    /// The change itself passes with stock on hand, but that stock keeps the old mode: it can be
+    /// neither reserved nor delivered until it is counted in again.
+    #[onchange("tracking")]
+    async fn _onchange_tracking(
+        this: &RecordSet<ProductTemplate>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        let records = this.as_records();
+        let origin = records.origin();
+        if origin.is_empty() {
+            return Ok(OnchangeResult::none());
+        }
+        let mut modes = Vec::with_capacity(2);
+        for side in [&origin, records] {
+            let cell = side.cell(tx, "tracking").await?;
+            modes.push(Tracking::from_selection(match &cell {
+                Cell::Str(mode) => Some(mode.as_ref()),
+                _ => None,
+            })?);
+        }
+        let lot = Domain::field("lot_id")?;
+        let (left, count_in, rows) = match modes[..] {
+            [Tracking::Untracked, Tracking::Lot | Tracking::Serial] => (
+                "without a lot or serial number",
+                "under its lot or serial number",
+                lot.eq(false),
+            ),
+            [Tracking::Lot, Tracking::Untracked] => {
+                ("under a lot number", "without a lot number", lot.ne(false))
+            }
+            _ => return Ok(OnchangeResult::none()),
+        };
+        let left_behind = Domain::and([
+            Domain::condition("product_id.product_tmpl_id", Operator::In, origin.ids())?,
+            Domain::field("quantity")?.ne(0),
+            rows,
+        ]);
+        if records
+            .env()
+            .records("stock.quant")?
+            .search_count(tx, &left_behind, Some(1))
+            .await?
+            == 0
+        {
+            return Ok(OnchangeResult::none());
+        }
+        Ok(OnchangeResult::warning(
+            "Stock on hand keeps its old tracking",
+            format!(
+                "This product has stock {left}. After this change it can no longer be reserved, delivered or scrapped. An Inventory Administrator then has to count it to zero in Physical Inventory and count the same quantity {count_in} in Record Stock Count."
+            ),
+        ))
+    }
+
     #[constrains("weight", "volume")]
     async fn _check_non_negative_dimensions(
         this: &RecordSet<ProductTemplate>,
