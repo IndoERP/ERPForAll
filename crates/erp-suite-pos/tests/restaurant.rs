@@ -175,6 +175,7 @@ async fn second_waiter() {
     let table_a = support::xid(&db, "pos_restaurant", "demo_table_a").await;
     let table_b = support::xid(&db, "pos_restaurant", "demo_table_b").await;
     let kitchen = support::xid(&db, "pos_restaurant", "demo_station_kitchen").await;
+    let ticket_form = support::xid(&db, "pos_restaurant", "ticket_form").await;
     let budi = second_cashier(&db, &orm, company).await;
     let app = support::application(&db, &orm).await;
 
@@ -220,7 +221,11 @@ async fn second_waiter() {
     assert_eq!(shown, json!({"session":known,"catalog":null}));
 
     let dinner = open(&mut tx, &session, "Meja 01", Some(table_a)).await;
-    let _ = order(&mut tx, &dinner, product, kitchen, "2").await;
+    let ticket = order(&mut tx, &dinner, product, kitchen, "2").await;
+    assert_eq!(
+        ticket.cell(&mut tx, "check_id").await.unwrap(),
+        Cell::Id(dinner.int().unwrap())
+    );
     let current = revision(&mut tx, &dinner).await;
     let _: i64 = dinner
         .call(&mut tx, "move_table_v1", (current, table_b))
@@ -236,6 +241,20 @@ async fn second_waiter() {
         )
         .await
         .unwrap();
+    assert_eq!(
+        ticket.cell(&mut tx, "check_id").await.unwrap(),
+        Cell::Id(next.int().unwrap())
+    );
+    let view = erp_addon_web::metadata_test_support::test_get_views(
+        ticket.env(),
+        &mut tx,
+        "pos.restaurant.ticket",
+        vec![Value::list([Value::Int(ticket_form), Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    assert!(json!(view.views[0]).to_string().contains("check_id"));
 
     // Taking the payment stays with the cashier who counts the drawer.
     let current = revision(&mut tx, &next).await;

@@ -174,6 +174,13 @@ pub struct Ticket {
         index = true
     )]
     pub line_id: Option<RecId>,
+    /// The kitchen needs the table of a ticket. It follows a merged check.
+    #[field(
+        many2one,
+        comodel = "pos.restaurant.check",
+        related = "line_id.check_id"
+    )]
+    pub check_id: Option<RecId>,
     #[field(
         many2one,
         comodel = "pos.restaurant.station",
