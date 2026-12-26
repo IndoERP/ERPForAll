@@ -770,6 +770,73 @@ fn a_manager_accepts_fewer_pieces_from_the_vendor_than_planned() {
     });
 }
 
+#[test]
+fn an_outside_operation_that_does_not_fit_is_refused_while_it_can_be_corrected() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["mrp_subcontracting"], false).await;
+        let shop = coating(&db, &bootstrap).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let other = create(
+            &mut setup,
+            "stock.warehouse",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Surabaya".into()))
+                .set_cell("code", Cell::Str("SUB".into()))
+                .set_cell("company_id", Cell::Id(shop.company)),
+        )
+        .await
+        .int()
+        .unwrap();
+        let sample = product(&mut setup, "Coated sample", "MRP-SAMPLE").await;
+        setup.commit().await.unwrap();
+        let mut tx = shop.begin().await;
+        let (bom, operation) = shop.bill(&mut tx, 12, sample, None).await;
+        let refused = refusal(&mut tx, &bom, "action_publish").await;
+        assert!(
+            refused.contains("operation Coat is not complete"),
+            "{refused}"
+        );
+        assert_eq!(state(&mut tx, &bom, "state").await, "draft");
+        operation
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("mrp_service_id", Cell::Id(shop.service)),
+            )
+            .await
+            .unwrap();
+        bom.call::<(), ()>(&mut tx, "action_publish", ())
+            .await
+            .unwrap();
+
+        let order = shop.order(&mut tx, &bom, other, 100).await;
+        let refused = refusal(&mut tx, &order, "action_release").await;
+        assert!(
+            refused.contains("Custody at coater") && refused.contains("Surabaya"),
+            "{refused}"
+        );
+        assert_eq!(state(&mut tx, &order, "state").await, "draft");
+        for field in ["material_ids", "workorder_ids"] {
+            assert!(order.related(&mut tx, field).await.unwrap().is_empty());
+        }
+
+        // One sample per 12 housings makes 8.33 for 100, and the service order buys as many.
+        let order = shop.order(&mut tx, &bom, shop.warehouse, 100).await;
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        let work = order.related(&mut tx, "workorder_ids").await.unwrap();
+        let line = shop.buy(&mut tx, &work).await;
+        assert_eq!(
+            line.cell(&mut tx, "product_qty").await.unwrap(),
+            Cell::Decimal("8.33".parse().unwrap())
+        );
+        shop.movement(&mut tx, &work, "supply", shop.raw, 2).await;
+    });
+}
+
 async fn validate_movement(tx: &mut Transaction, transfer: &Records, quantity: i64) {
     let movement = transfer.related(tx, "move_id").await.unwrap();
     let source = movement.cell(tx, "location_id").await.unwrap();
