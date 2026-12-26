@@ -149,6 +149,7 @@ pub async fn load_rows<'a, R: RowSource<'a>>(
         group: Vec::new(),
         group_first_message: 0,
         pending_xids: HashSet::new(),
+        own_ids: HashSet::new(),
     };
     let mut last_processed_row = 0;
     let outcome = tx
@@ -403,6 +404,8 @@ struct Loader<'a, 'opt> {
     group_first_message: usize,
     /// Qualified external ids of the open group's records.
     pending_xids: HashSet<String>,
+    /// The own ids (external, else database) of every record of this load.
+    own_ids: HashSet<String>,
 }
 
 /// The record's own text entry for `key` (`id`, `.id`), when non-empty.
@@ -411,6 +414,20 @@ fn own<'a>(extracted: &Extracted<'a>, key: &str) -> Option<&'a str> {
         Some(Raw::Text(t)) if !t.is_empty() => Some(*t),
         _ => None,
     }
+}
+
+/// The path of a one2many field whose values add a line without an external id to a record that
+/// exists: `exists` tells it of the record itself, a line that is updated exists as well.
+fn unnamed_line(vals: &RawVals, exists: bool) -> Option<String> {
+    vals.iter_commands().find_map(|(field, commands)| {
+        commands.iter().find_map(|command| match command {
+            Command::Create(_) => exists.then(|| field.to_owned()),
+            Command::Update(_, vals) => {
+                unnamed_line(vals, true).map(|line| format!("{field}/{line}"))
+            }
+            _ => None,
+        })
+    })
 }
 
 /// Errors about the data: reported as messages. Everything else aborts the import.
@@ -546,6 +563,29 @@ impl Loader<'_, '_> {
                     .push(field_message(item.rows, item_record_index, issue));
             }
             let xid = own(item, "id").map(|x| self.options.settings.qualify(x));
+            let own_id = xid.clone().or_else(|| dbid.map(|id| id.to_string()));
+            if let Some(id) = own_id
+                && !self.own_ids.insert(id)
+            {
+                let (column, shown) = match own(item, "id") {
+                    Some(id) => ("id", id),
+                    None => (".id", own(item, ".id").unwrap_or_default()),
+                };
+                self.messages.push(
+                    ImportMessage::at(
+                        MessageType::Error,
+                        item.rows,
+                        item_record_index,
+                        format!(
+                            "The ID '{shown}' is already on an earlier row. Leave the record's own \
+                             columns empty on the rows of its other lines, and give every other \
+                             record its own ID."
+                        ),
+                    )
+                    .with_field(column),
+                );
+                continue;
+            }
             pending.push(Pending {
                 // an external id wins over `.id`
                 dbid: if xid.is_some() { None } else { dbid },
@@ -556,7 +596,50 @@ impl Loader<'_, '_> {
                 lifted,
             });
         }
+        self.refuse_repeated_lines(tx, &pending).await?;
         self.group.extend(pending);
+        Ok(())
+    }
+
+    /// A line without its own external id is always a new line, so importing the file of an
+    /// existing record again would add all of its lines a second time.
+    async fn refuse_repeated_lines(
+        &mut self,
+        tx: &mut Transaction,
+        pending: &[Pending],
+    ) -> Result<()> {
+        let with_lines: Vec<&Pending> = pending
+            .iter()
+            .filter(|p| unnamed_line(&p.vals, true).is_some())
+            .collect();
+        let xids: Vec<XmlId> = with_lines
+            .iter()
+            .filter_map(|p| XmlId::parse(p.xid.as_deref()?).ok())
+            .collect();
+        let known = model_data::lookup_with_target(tx, self.records, &xids).await?;
+        let update = self.options.mode == Mode::Update;
+        let exists: HashSet<String> = known
+            .iter()
+            // `update` leaves a `noupdate` record and its lines alone
+            .filter(|(_, row)| row.exists && !(update && row.noupdate))
+            .map(|(xid, _)| xid.to_string())
+            .collect();
+        for item in with_lines {
+            let known =
+                item.dbid.is_some() || item.xid.as_ref().is_some_and(|x| exists.contains(x));
+            let Some(line) = unnamed_line(&item.vals, known) else {
+                continue;
+            };
+            let field = line.split('/').next().unwrap_or(&line).to_owned();
+            let text = format!(
+                "This record already exists. Give each of its lines an External ID in the column \
+                 '{line}/id', otherwise the import would add the lines a second time. A new line \
+                 takes a new External ID."
+            );
+            let mut message = item.message(MessageType::Error, text);
+            message.field_name = self.spec().field(&field).map(|f| f.string.clone());
+            self.messages.push(message.with_field(field));
+        }
         Ok(())
     }
 

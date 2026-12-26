@@ -42,7 +42,13 @@ ERPForAll provides a built-in **Import / Export** menu on list views so teams ca
    * Click **Test** before committing changes. ERPForAll validates every row—checking required fields, data types, company rules, and relational links—without writing to the database.
    * Fix any reported row-level errors in your file or column mapping and re-run **Test** until validation passes cleanly.
 5. **Commit Records (`Import`)**:
-   * Click **Import** to create or update the records in one validated batch. Once complete, ERPForAll shows the imported count and refreshes the list view automatically.
+   * Click **Import** to create or update the records in one validated batch. A row with the External ID (`id`) of an existing record updates it. Once complete, ERPForAll shows the imported count and refreshes the list view automatically.
+
+### Records with lines
+
+Put an order and its lines in one file with columns such as `id`, `partner_id`, `order_line/id`, `order_line/product_id` and `order_line/price_unit`. The first row holds the order and its first line. On the rows of its other lines leave the order's own columns empty, also `id`.
+
+Give every line its own External ID in `order_line/id`. Then you can correct the file and import it again: known lines are updated and new ones are added. For an order that exists already, lines without an External ID are refused, because they would be added a second time. To correct only the order itself, leave the line columns out or choose **Ignore column** for them.
 
 <a id="batch-monitor"></a>
 ## Batch monitor
