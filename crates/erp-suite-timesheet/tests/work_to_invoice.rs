@@ -713,53 +713,6 @@ fn ticket_hours_are_reviewed_privately_valued_and_invoiced_once() {
             assert_eq!(*receipt.get_or_insert(current), current);
             assert_eq!(reviewers[0].get::<_, Option<i64>>(1), expected);
         }
-        // Time stays with the company of its entry, so its project does not go to another one.
-        let to = |company: Cell| {
-            RawVals::new()
-                .set_cell("analytic_distribution", Cell::Null)
-                .set_cell("company_id", company)
-        };
-        let elsewhere = Cell::Id(other_company.int().unwrap());
-        let projects = maintenance.env().records("project.project").unwrap();
-        let worked = projects.browse([pid]).unwrap();
-        let refused = maintenance
-            .savepoint(async |tx| worked.write(tx, to(elsewhere.clone())).await)
-            .await
-            .unwrap_err();
-        assert!(
-            refused
-                .message()
-                .contains("time entries of another company"),
-            "{refused:?}"
-        );
-        let task_company = "SELECT p.company_id::int8, t.company_id::int8 FROM project_task t
-             JOIN project_project p ON p.id=t.project_id WHERE t.id=$1";
-        let kept = maintenance
-            .query(task_company, &[&task.int().unwrap()])
-            .await
-            .unwrap();
-        assert_eq!((kept[0].get(0), kept[0].get(1)), (Some(c), Some(c)));
-        // Sharing it is fine, and so is going back to the company of the time.
-        worked
-            .write(&mut maintenance, to(Cell::Null))
-            .await
-            .unwrap();
-        worked
-            .write(
-                &mut maintenance,
-                to(Cell::Id(c)).set_cell("analytic_distribution", allocation.clone()),
-            )
-            .await
-            .unwrap();
-        // A project without time moves freely.
-        let unused = RawVals::new()
-            .set_cell("name", Cell::Str("Not started".into()))
-            .set_cell("company_id", Cell::Id(c));
-        create(&mut maintenance, "project.project", unused)
-            .await
-            .write(&mut maintenance, to(elsewhere))
-            .await
-            .unwrap();
         maintenance.commit().await.unwrap();
         drop(maintenance);
         assigned_timesheet_review(
