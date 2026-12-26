@@ -916,12 +916,19 @@ declared a budget of 37,203 minified bytes and 13,379 compressed bytes.
 | Main `3215c5f8` | 95,543 | 30,926 |
 | M2/M3 tree `0e4a9557` | 95,543 | 30,926 |
 | M4 with restricted cards | 98,556 | 32,025 |
+| Main `507dd535` | 99,353 | 32,339 |
 
 The optional card renderer accounts for 2,985 of the 3,013 additional minified bytes. It checks
 the authorized card identity, field projections, HTML allowlists and output bounds. The remaining
 28 bytes export the renderer. M4 adds 1,099 bytes to the compressed full API. For a consumer
 importing only `signal`, esbuild retains just the card module's 49-byte license comment. An
 ordinary CI test checks that the allowlists and renderer are removed from that consumer.
+
+Rebuilding `0bf93067` and `507dd535` with the same tools reproduced the M4 sizes and a
+797-byte increase in the minified runtime (314 bytes compressed). The keyboard shortcuts added
+547 bytes, the translation scanner added 158, and CSS priority parsing added 97. Loop diagnostics
+added 6 bytes and event handling dropped 38. The remaining 27 bytes are outside the per-module
+contributions reported by esbuild. The exact minified size and 32-byte gzip tolerance still apply.
 
 ### Installed shell browser acceptance
 
