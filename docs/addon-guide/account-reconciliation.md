@@ -58,7 +58,10 @@ smallest match id of the component, else empty. These four fields are not search
 
 The posted invoices among the entries get their amount due (what remains on their receivable or payable items) and
 their payment status (not paid, partial, paid, reversed) in the same unit, from one function
-(`reconcile::apply::refresh_moves`). The "in payment" status resolves to paid (plan decision L14). A changed status
+(`reconcile::apply::refresh_moves`). A settled document is Reversed when only documents and entries of the opposite kind
+settle it, and Paid as soon as a payment or the entry of a bank transaction is among them. The migration
+`pay_bank_settled_documents` (Accounting 1.51) gives refunds that the bank settled before that status. The "in payment"
+status resolves to paid (plan decision L14). A changed status
 is reported to the record history (`Transaction::track_external`), so the invoice thread shows it when the accounting
 mail bridge is installed.
 
