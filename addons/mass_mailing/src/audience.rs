@@ -129,7 +129,7 @@ impl MailingList {
         }
         let uid = this.env().uid();
         tx.execute("INSERT INTO mailing_contact(list_id,name,email,consent,subscribed_at,create_uid,write_uid,create_date,write_date)
-          SELECT $1,$2,$3,true,now(),$4,$4,now(),now() WHERE NOT EXISTS(SELECT 1 FROM mailing_blacklist WHERE company_id=$5 AND email=$3)
+          SELECT $1,$2,$3::text,true,now(),$4,$4,now(),now() WHERE NOT EXISTS(SELECT 1 FROM mailing_blacklist WHERE company_id=$5 AND email=$3::text)
           ON CONFLICT(list_id,email) DO UPDATE SET consent=true,subscribed_at=now(),write_uid=$4,write_date=now()
           WHERE mailing_contact.consent IS NOT TRUE AND mailing_contact.unsubscribed_at IS NULL",&[&list.int()?,&name.trim(),&address,&uid,&company]).await?;
         Ok(())
