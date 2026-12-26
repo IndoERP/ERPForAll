@@ -598,6 +598,134 @@ fn a_rejected_application_can_be_reopened() {
     });
 }
 
+/// The person who gets an onboarding task sees it and completes it, and nothing else of it.
+#[test]
+fn an_assignee_completes_the_own_onboarding_task() {
+    run(|| async {
+        let (db, orm) = installed("erp-suite-hr:recruitment:v3", "hr_recruitment").await;
+        let company = xid(&db, "base", "main_company").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let group = xid(&db, "base", "group_system").await;
+        recruitment_user(&mut tx, "Recruitment administrator", company, group).await;
+        let group = xid(&db, "hr", "group_hr_user").await;
+        let officer = recruitment_user(&mut tx, "Hiring officer", company, group).await;
+        let group = xid(&db, "base", "group_user").await;
+        let colleague = recruitment_user(&mut tx, "Colleague", company, group).await;
+        let job = create(
+            &mut tx,
+            JOB,
+            named("Planner")
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("recruitment_open", Cell::Bool(true)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(officer).unwrap())
+            .await
+            .unwrap();
+        let app = offered(
+            &mut tx,
+            named("Candidate").set_cell("job_id", Cell::Id(job)),
+        )
+        .await;
+        // Without the role the colleague could not open the application.
+        let refused = tx
+            .savepoint(async |tx| {
+                records(tx, APP, app)
+                    .write(
+                        tx,
+                        RawVals::new().set_cell("interviewer_id", Cell::Id(colleague)),
+                    )
+                    .await
+            })
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("Interviewer role"), "{refused}");
+        stage(&mut tx, app, "action_hire").await.unwrap();
+        let task = |name: &str, assignee: i64| {
+            named(name)
+                .set_cell("applicant_id", Cell::Id(app))
+                .set_cell("assignee_id", Cell::Id(assignee))
+        };
+        let own = create(&mut tx, TASK, task("Prepare a laptop", colleague)).await;
+        let other = create(&mut tx, TASK, task("Plan the first week", officer)).await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm
+            .begin(erp_orm::UserId::new(colleague).unwrap())
+            .await
+            .unwrap();
+        let visible = tx
+            .env()
+            .records(TASK)
+            .unwrap()
+            .search(&mut tx, &erp_sdk::prelude::Domain::TRUE)
+            .await
+            .unwrap();
+        assert_eq!(visible.ids(), vec![own]);
+        let mut views = Vec::new();
+        for (name, kind) in [
+            ("task_list", "list"),
+            ("my_task_form", "form"),
+            ("task_search", "search"),
+        ] {
+            let id = xid(&db, "hr_recruitment", name).await;
+            views.push(Value::list([Value::Int(id), Value::str(kind)]));
+        }
+        let described = erp_addon_web::metadata_test_support::test_get_views(
+            &tx.env(),
+            &mut tx,
+            TASK,
+            views,
+            1024 * 1024,
+        )
+        .await
+        .unwrap();
+        assert_eq!(described.views.len(), 3);
+        for (id, vals) in [
+            (own, named("Something else")),
+            (
+                own,
+                RawVals::new()
+                    .set_cell("state", Cell::Str("done".into()))
+                    .set_cell("due_date", Cell::Date(date(2027, 1, 1))),
+            ),
+            (
+                other,
+                RawVals::new().set_cell("state", Cell::Str("done".into())),
+            ),
+        ] {
+            let error = tx
+                .savepoint(async |tx| records(tx, TASK, id).write(tx, vals).await)
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Access);
+        }
+        assert!(
+            tx.savepoint(async |tx| records(tx, APP, app).read(tx, &["name"]).await)
+                .await
+                .is_err()
+        );
+        for _ in 0..2 {
+            records(&tx, TASK, own)
+                .call::<(), ()>(&mut tx, "action_done", ())
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            cell(&mut tx, TASK, own, "state").await,
+            Cell::Str("done".into())
+        );
+        tx.rollback().await.unwrap();
+    });
+}
+
 async fn with_cv_store(orm: &Orm) -> Orm {
     use erp_addon_base::attachments::{StageRequest, Uploader};
     use erp_sdk::blob::{AttachmentLimits, AttachmentRuntime, MemoryStore};
