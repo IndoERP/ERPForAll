@@ -60,6 +60,8 @@ When a defect, supplier non-conformance, or packaging damage is discovered:
 * **Delivery Carriers & Shipping Settings** (**Inventory → More → Configuration → Settings**): Enable shipping/carrier options to attach delivery methods and shipping cost calculations to sales orders and outgoing deliveries.
   * Enter the prices and limits of a shipping method in your company's currency. A sales order in another currency gets the converted charge.
   * **Add Shipping** on a quotation keeps one shipping line. When you select another **Delivery Method** and click it again, the new charge replaces the old one.
+  * The delivery of a confirmed order, and each of its backorders, starts with the delivery method of the order.
+  * **Dispatch to Carrier** asks for the tracking number that the carrier gave you. You can use it after the delivery is done, and use it again to correct the number.
 
 <a id="warehouse-barcodes"></a>
 ## Using Barcodes and GS1 Nomenclature
