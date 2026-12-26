@@ -219,6 +219,17 @@ impl HrDepartureWizard {
         }
         employee.write(tx, vals).await?;
 
+        let team = this
+            .env()
+            .records("hr.employee")?
+            .search_count(
+                tx,
+                &(Domain::condition("parent_id", Operator::Eq, employee_id)?
+                    & Domain::condition("active", Operator::Eq, true)?),
+                None,
+            )
+            .await?;
+
         let mut message = if archive {
             "The employee is archived.".to_owned()
         } else {
@@ -232,6 +243,15 @@ impl HrDepartureWizard {
                 " The linked user is still active."
             } else {
                 " The linked user is archived."
+            });
+        }
+        if team > 0 {
+            message.push_str(&match team {
+                1 => " One employee still has this person as the manager. Choose a new manager."
+                    .to_owned(),
+                n => format!(
+                    " {n} employees still have this person as their manager. Choose a new manager for them."
+                ),
             });
         }
 

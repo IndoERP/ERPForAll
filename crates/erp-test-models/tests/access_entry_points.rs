@@ -2898,6 +2898,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "After write access to the employee and before a wage or contract date is written on it, reads only whether that employee has a contract that counts, which decides the refusal; nothing about the contract is returned.",
     ),
     (
+        "hr/employee/review.rs::write",
+        1,
+        "After the write on the users passed the caller's own rights, and only when it archives or restores them or changes their companies, routes the pending reviews of the teams they manage again; only the reviewer of a pending stage changes, and nothing about the employees is returned.",
+    ),
+    (
         "hr_payroll/workflow.rs::create",
         1,
         "After the caller has created the contract, copies only the salary structure of the same employee's latest contract in the same company to it when the caller gave none; the caller cannot see that field.",

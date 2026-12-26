@@ -91,7 +91,7 @@ async fn reroute_pending(tx: &mut Transaction, env: &Env, changed: Option<Vec<i6
                 "SELECT r.id::bigint,r.company_id::bigint FROM hr_leave_request r
                 JOIN hr_employee e ON e.id=r.employee_id
                 WHERE r.id>$1 AND r.state IN ('submitted','hr') AND
-                  ($2::bigint[] IS NULL OR e.id=ANY($2) OR e.parent_id=ANY($2))
+                  ($2::bigint[] IS NULL OR e.id=ANY($2) OR (e.leave_reviewer_id IS NULL AND e.parent_id=ANY($2)))
                 ORDER BY r.id LIMIT 256",
                 &[&after, &changed],
             )
