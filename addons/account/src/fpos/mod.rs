@@ -335,6 +335,36 @@ pub(super) fn text(cell: Cell) -> Result<String> {
     }
 }
 
+/// The account that the fiscal position of `partner` puts in place of each of `accounts`, in the
+/// company of `env`. Empty without a partner or a position. For proposed accounts only: an account
+/// that somebody chose stays.
+///
+/// # Errors
+/// Propagates company, partner, position and account access failures.
+pub(crate) async fn partner_accounts(
+    tx: &mut Transaction,
+    env: &Env,
+    partner: Option<i64>,
+    accounts: std::collections::BTreeSet<i64>,
+) -> Result<std::collections::BTreeMap<i64, i64>> {
+    let mut mapped = std::collections::BTreeMap::new();
+    let Some(partner) = partner.filter(|_| !accounts.is_empty()) else {
+        return Ok(mapped);
+    };
+    let positions = env.records("account.fiscal.position")?;
+    let position: Option<i64> = positions
+        .call(tx, "_get_fiscal_position", (partner, None::<i64>))
+        .await?;
+    if let Some(position) = position {
+        let position = positions.browse([position])?;
+        for account in accounts {
+            let to: i64 = position.call(tx, "map_account", (account,)).await?;
+            mapped.insert(account, to);
+        }
+    }
+    Ok(mapped)
+}
+
 /// Propose the product's company taxes for a draft purchase or invoice line.
 /// Explicit taxes (including an empty selection) skip this step at the caller.
 ///
