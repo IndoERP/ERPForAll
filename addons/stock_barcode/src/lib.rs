@@ -10,7 +10,7 @@ use erp_addon_barcodes_gs1_nomenclature::{
     WeightUnit, gtin_forms, parse_gs1_elements, split_combined_barcode,
 };
 use erp_addon_base::ir_config_setting::read_values;
-use erp_addon_stock::StockPicking;
+use erp_addon_stock::{StockMove, StockPicking};
 use erp_sdk::money::{ExactRatio, Increment, RoundingMode};
 use erp_sdk::sequence::draw_by_code;
 use erp_sdk::views::wire::SettingsScope;
@@ -481,6 +481,24 @@ pub struct StockBarcodeScanLine {
     /// Quantity scanned.
     #[field(float, digits = "Product Unit", default = 1, string = "Quantity")]
     pub quantity: Decimal,
+    /// Line of the transfer that holds the scanned quantity.
+    #[field(
+        many2one,
+        comodel = "stock.move.line",
+        ondelete = "set null",
+        index = "btree_not_null",
+        readonly = true,
+        string = "Transfer Line"
+    )]
+    pub move_line_id: Option<RecId>,
+    /// What the transfer line held before the first scan replaced it.
+    #[field(
+        float,
+        digits = "Product Unit",
+        readonly = true,
+        string = "Replaced Quantity"
+    )]
+    pub replaced_quantity: Decimal,
     /// UTC timestamp of the scan.
     #[field(datetime, required = true, default_fn = default_now, string = "Scanned On")]
     pub scanned_at: Option<DateTime>,
@@ -570,11 +588,16 @@ async fn apply_package(
         Error::user("Select an internal transfer before scanning a whole pallet.")
     })?;
     let target = transfer::lock_target(records.env(), tx, picking, company).await?;
+    let session_id = records.int()?;
+    let known = tx
+        .query("SELECT id FROM stock_move WHERE picking_id=$1", &[&picking])
+        .await?;
+    let known = transfer::ids(&known)?;
     target
         .call::<(i64,), ()>(tx, "_scan_whole_package", (package,))
         .await?;
+    transfer::mark_added(tx, &target, &known, session_id).await?;
     let note = "Pallet and contents staged. Validate the transfer when scanning is complete.";
-    let session_id = records.int()?;
     if tx.query("SELECT 1 FROM stock_barcode_scan_line WHERE session_id=$1 AND package_id=$2 AND product_id IS NULL LIMIT 1",&[&session_id,&package]).await?.is_empty() {
         let reference=records.env().records("stock.package")?.browse([package])?.cell(tx,"name").await?;
         let vals = RawVals::new()
@@ -808,6 +831,7 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
         .map(|date| end_of_day(&env, date))
         .transpose()?;
 
+    let mut scan_vals = RawVals::new();
     let mut line_location_id = location_id;
     let note = match mode.as_str() {
         "transfer" => {
@@ -816,9 +840,10 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
                     "Select a transfer before scanning items in Transfer mode.",
                 ));
             };
-            let (dest, progress) = transfer::stage(
+            let staged = transfer::stage(
                 &env,
                 tx,
+                session_id,
                 &transfer::Scan {
                     picking: pid,
                     company: company_id,
@@ -834,8 +859,10 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
                 },
             )
             .await?;
-            line_location_id = Some(dest);
-            format!("{product_label} · {progress}")
+            line_location_id = Some(staged.destination);
+            scan_vals.insert("move_line_id".into(), Cell::Id(staged.line));
+            scan_vals.insert("replaced_quantity".into(), Cell::Decimal(staged.replaced));
+            format!("{product_label} · {}", staged.progress)
         }
         "inventory" => {
             let loc = location_id
@@ -857,7 +884,6 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
         }
     };
 
-    let mut scan_vals = RawVals::new();
     scan_vals.insert("session_id".into(), Cell::Id(session_id));
     scan_vals.insert("barcode".into(), Cell::Str(raw.trim().into()));
     scan_vals.insert("product_id".into(), Cell::Id(product_id));
@@ -1104,6 +1130,49 @@ async fn validate_session(
         .modified_external(tx, &["state", "last_message"])
         .await?;
     Ok(Value::False)
+}
+
+async fn cancel_session(records: &Records, tx: &mut Transaction, id: i64) -> Result<()> {
+    tx.flush().await?;
+    transfer::lock_for_session(tx, id).await?;
+    let rows = tx
+        .query(
+            "SELECT s.state, p.id, p.company_id FROM stock_barcode_session s \
+             LEFT JOIN stock_picking p ON p.id = s.picking_id AND s.mode = 'transfer' \
+               AND p.state NOT IN ('done', 'cancel') \
+               AND EXISTS (SELECT 1 FROM stock_barcode_scan_line l WHERE l.session_id = s.id) \
+             WHERE s.id = $1 FOR UPDATE OF s",
+            &[&id],
+        )
+        .await?;
+    let row = rows
+        .first()
+        .ok_or_else(|| Error::missing("Barcode session not found."))?;
+    if row.try_get::<_, String>(0).map_err(db_err)? != "open" {
+        return Err(Error::user("Only open barcode sessions can be cancelled."));
+    }
+    let mut message = "Session cancelled.";
+    if let Some(picking) = row.try_get::<_, Option<i64>>(1).map_err(db_err)? {
+        let company = row.try_get(2).map_err(db_err)?;
+        let target = transfer::lock_target(records.env(), tx, picking, company).await?;
+        message = if transfer::undo(records.env(), tx, id, &target).await? == 0 {
+            "Session cancelled. Its quantities were taken off the transfer."
+        } else {
+            "Session cancelled. Some of its quantities could not be taken off. Check Detailed Operations on the transfer."
+        };
+    }
+    let uid = records.env().uid();
+    tx.execute(
+        "UPDATE stock_barcode_session \
+         SET state = 'cancel', last_message = $3, write_uid = $2, \
+             write_date = (now() AT TIME ZONE 'UTC') \
+         WHERE id = $1",
+        &[&id, &uid, &message],
+    )
+    .await?;
+    records
+        .modified_external(tx, &["state", "last_message"])
+        .await
 }
 
 #[methods(StockBarcodeSession, addon = "stock_barcode")]
@@ -1405,7 +1474,7 @@ impl StockBarcodeSession {
             .await
     }
 
-    /// Cancel an open barcode scanning session.
+    /// Cancel an open barcode scanning session and take its scans off the open transfer.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_cancel_session(
@@ -1415,32 +1484,24 @@ impl StockBarcodeSession {
         let records = this.as_records().clone();
         records.check_access(tx, Operation::Write).await?;
         let id = records.ensure_one()?.int()?;
-        let uid = records.env().uid();
-        tx.flush().await?;
-        let rows = tx
-            .query(
-                "SELECT state FROM stock_barcode_session WHERE id = $1 FOR UPDATE",
-                &[&id],
-            )
-            .await?;
-        let state: String = rows
-            .first()
-            .ok_or_else(|| Error::missing("Barcode session not found."))?
-            .try_get(0)
-            .map_err(db_err)?;
-        if state != "open" {
-            return Err(Error::user("Only open barcode sessions can be cancelled."));
-        }
-        tx.execute(
-            "UPDATE stock_barcode_session \
-             SET state = 'cancel', write_uid = $2, write_date = (now() AT TIME ZONE 'UTC') \
-             WHERE id = $1",
-            &[&id, &uid],
-        )
-        .await?;
-        records.modified_external(tx, &["state"]).await?;
-        Ok(())
+        tx.savepoint(async move |tx| cancel_session(&records, tx, id).await)
+            .await
     }
+}
+
+#[extend(StockMove, addon = "stock_barcode")]
+pub struct StockMoveBarcode {
+    /// Barcode session that added this product to the transfer.
+    #[field(
+        many2one,
+        comodel = "stock.barcode.session",
+        ondelete = "set null",
+        index = "btree_not_null",
+        readonly = true,
+        copy = false,
+        string = "Added by Barcode Session"
+    )]
+    pub scan_session_id: Option<RecId>,
 }
 
 #[extend(StockPicking, addon = "stock_barcode")]
@@ -1458,7 +1519,7 @@ impl StockPickingBarcode {
         let rows = tx
             .query(
                 "SELECT DISTINCT s.picking_id FROM stock_barcode_session s
-             WHERE s.picking_id=ANY($1) AND s.mode='transfer'
+             WHERE s.picking_id=ANY($1) AND s.mode='transfer' AND s.state<>'cancel'
                AND EXISTS (SELECT 1 FROM stock_barcode_scan_line l WHERE l.session_id=s.id)",
                 &[&this.ids()],
             )
