@@ -2,7 +2,7 @@
 //! What changes the price, discount, taxes and arrival date of a saved purchase line: an edit in
 //! its form, a quantity on a draft or an agreed order, and a new vendor, currency or deadline.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
 use erp_orm::web::{Spec, SpecItem};
@@ -124,23 +124,42 @@ fn p(price: &str, discount: &str, subtotal: &str) -> [Decimal; 3] {
     [price, discount, subtotal].map(|value| dec(value).normalize())
 }
 
-/// The taxes an onchange answers as the command that sets them; the answer links every tax.
-fn taxes_after(commands: &Value) -> Value {
-    let Value::List(commands) = commands else {
-        panic!("invalid tax commands {commands:?}")
-    };
-    let ids = commands.iter().filter_map(|command| match command {
-        Value::List(command) => match &command[..] {
-            [Value::Int(4), id, ..] => Some(id.clone()),
-            [Value::Int(5), ..] => None,
-            other => panic!("unexpected tax command {other:?}"),
-        },
-        other => panic!("invalid tax command {other:?}"),
-    });
+/// The command that sets the taxes a form holds after an onchange changed `before` by `commands`.
+fn taxes_after(before: &Value, commands: &Value) -> Value {
+    let mut taxes = BTreeSet::new();
+    for list in [before, commands] {
+        let Value::List(list) = list else {
+            panic!("invalid tax commands {list:?}")
+        };
+        for command in list.iter() {
+            let Value::List(command) = command else {
+                panic!("invalid tax command {command:?}")
+            };
+            match &command[..] {
+                [Value::Int(3), Value::Int(id), ..] => {
+                    taxes.remove(id);
+                }
+                [Value::Int(4), Value::Int(id), ..] => {
+                    taxes.insert(*id);
+                }
+                [Value::Int(5), ..] => taxes.clear(),
+                [Value::Int(6), _, Value::List(ids)] => {
+                    taxes = ids
+                        .iter()
+                        .map(|id| match id {
+                            Value::Int(id) => *id,
+                            other => panic!("invalid tax {other:?}"),
+                        })
+                        .collect();
+                }
+                other => panic!("unexpected tax command {other:?}"),
+            }
+        }
+    }
     Value::list([Value::list([
         Value::Int(6),
         Value::Int(0),
-        Value::list(ids.collect::<Vec<_>>()),
+        Value::list(taxes.into_iter().map(Value::Int).collect::<Vec<_>>()),
     ])])
 }
 
@@ -201,7 +220,7 @@ async fn typed(
         };
         for (name, value) in set.iter() {
             let value = if name == "tax_ids" {
-                taxes_after(value)
+                taxes_after(&values["tax_ids"], value)
             } else {
                 value.clone()
             };
