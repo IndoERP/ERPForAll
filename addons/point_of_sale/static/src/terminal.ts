@@ -604,16 +604,20 @@ export async function terminal(
 
   /** Show a refused receipt as a cart. It keeps its key: paying it again replaces the refused receipt. */
   async function reopenAsCart(item: QueuedTransaction): Promise<void> {
-    if (activeDraft?.cartKey !== item.cartKey || activeDraft.lines.length === 0) {
-      if (tendersBlock()) return;
-      const cart = JSON.parse(item.payloadJson) as CartPayloadInput;
-      const partnerId = cart.partner_id ?? null;
-      const partnerName = item.partnerName ?? (partnerId === null ? null : `#${partnerId}`);
-      const memberId = cart.member_id ?? null;
+    const onScreen = activeDraft?.cartKey === item.cartKey && activeDraft.lines.length > 0;
+    if (!onScreen && tendersBlock()) return;
+    const cart = JSON.parse(item.payloadJson) as CartPayloadInput;
+    if (tenders.length === 0) {
+      // A reload keeps the cart on screen but not its payments, so read them from the receipt in both cases.
       tenders = cart.payments.map((p): ActiveTender => {
         const method = activeCatalog?.payment_methods.find(m => m.id === p.method_id);
         return { ...p, methodName: method?.name ?? `#${p.method_id}`, kind: method?.kind ?? "bank" };
       });
+    }
+    if (!onScreen) {
+      const partnerId = cart.partner_id ?? null;
+      const partnerName = item.partnerName ?? (partnerId === null ? null : `#${partnerId}`);
+      const memberId = cart.member_id ?? null;
       await switchCart({
         ...newEmptyDraft(item.partition),
         cartKey: item.cartKey,

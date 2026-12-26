@@ -679,9 +679,8 @@ test("a refund whose answer was lost is sent again as the same request and count
 
     // The saved answer has expired meanwhile: a new request key, the same receipt key.
     answers.push(() => Response.json({ name: "erp.idempotency_result_expired", message: "expired" }, { status: 409 }), refunded);
-    await press(shift, "Returns");
     await press(shift, "Send Refund Again");
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(4);
     expect(sent[1]).toEqual(sent[0]);
     expect(sent[2]).toEqual(sent[0]);
     expect(sent[3]!.payload).toBe(sent[0]!.payload);
@@ -803,6 +802,11 @@ test("a refused offline receipt shows its items and comes back as a cart, or is 
     expect(lines(shift)[0]).toContain("Kelas Seduh Kopi");
     const draft = (await shift.storage.getDrafts(partition)).find(d => d.id === "active");
     expect(draft?.cartKey).toBe(refused!.cartKey);
+    // Asking for it twice adds neither a second cart nor a second payment.
+    await press(shift, "Sync Queue");
+    await press(shift, "Reopen as Cart");
+    expect(lines(shift)).toHaveLength(1);
+    expect((await shift.storage.getDrafts(partition)).filter(d => d.id !== "active")).toHaveLength(0);
     await press(shift, "Pay Rp90,000");
     expect(shift.host.querySelector(".pos-tender-row")?.textContent).toContain("Tunai: Rp50,000");
     refuse = false;
