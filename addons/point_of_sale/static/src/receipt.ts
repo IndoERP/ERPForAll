@@ -69,7 +69,8 @@ export interface ReceiptDocument {
   readonly referenceKey: string;
   readonly cashierName: string;
   readonly timestamp: string;
-  readonly state: OrderState | "offline_pending" | "test";
+  /** "bill" is what a guest reads before paying, not a proof of payment. */
+  readonly state: OrderState | "offline_pending" | "test" | "bill";
   readonly duplicate: boolean;
   readonly duplicateReason?: string;
   readonly duplicateAt?: string;
@@ -223,6 +224,8 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
     paper.append(el("div", t("Pending sync").toUpperCase(), "pos-receipt-banner"));
   } else if (doc.state === "review") {
     paper.append(el("div", t("Awaiting manager review").toUpperCase(), "pos-receipt-banner"));
+  } else if (doc.state === "bill") {
+    paper.append(el("div", t("Bill, not a payment receipt").toUpperCase(), "pos-receipt-banner"));
   }
   if (doc.duplicate) {
     const dupText = `${t("DUPLICATE")}${doc.duplicateReason ? ` · ${doc.duplicateReason}` : ""}${doc.duplicateAt ? ` (${doc.duplicateAt})` : ""}`;

@@ -179,6 +179,6 @@ Upgrade `pos_restaurant` to 1.1.0 with its matching client assets. A retail mana
 | `move_table_v1`, `merge_check_v1`, `cancel_check_v1` | Destination table, or source check and its revision, or no further arguments |
 | `quote_bills_v1`, `checkout_v1` | JSON string `options` with retail tender/member options and optional JSON string `split` |
 
-Split by amount with `{"amounts":["40000","60000"]}` or by item with `{"items":[{"item-41":"1"},{"item-41":"2"}]}`. The shares must cover the original check, including gifts. Checkout produces one posted retail receipt and the allocated bills. A check refuses products that need a lot or serial number and bundles with choices. Sell them in the retail terminal.
+Split by amount with `{"amounts":["40000","60000"]}` or by item with `{"items":[{"item-41":"1"},{"item-41":"2"}]}`. The shares must cover the original check, including gifts. In a split by item, `lines` of each quoted bill holds the guest's `qty`, `total`, `tax` and `discount` per receipt line. Checkout produces one posted retail receipt and the allocated bills. A check refuses products that need a lot or serial number and bundles with choices. Sell them in the retail terminal.
 
 Open and unserved checks block the close of their shift. `pos.session.handover_shifts_v1()` lists the scheduled shifts of the same register, and `pos.session.hand_over_checks_v1(target_session_id)` moves the checks there. Paid receipts stay in the shift that took them.
