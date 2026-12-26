@@ -19,6 +19,12 @@ WITH part AS (
     WHERE amount <> 0
     GROUP BY move_id, account_id
     HAVING count(DISTINCT tax_id) = 1 AND sum(amount) <> 0
+), reversal AS MATERIALIZED (
+    -- Only a full reversal has a link to its entry; the other ones name it in their reference.
+    SELECT company_id, full_reversal_of_id, ref
+    FROM public.account_move
+    WHERE state <> 'cancel'
+      AND (full_reversal_of_id IS NOT NULL OR starts_with(ref, 'Reversal of '))
 )
 UPDATE public.account_move_line AS item
 SET tax_repartition_line_id = share.id, tax_line_id = share.tax_id
@@ -36,7 +42,12 @@ WHERE item.move_id = booked.move_id
   AND item.tax_repartition_line_id IS NULL
   AND item.balance = booked.amount
   AND NOT EXISTS (
-    SELECT 1 FROM public.account_move reversal WHERE reversal.reversed_entry_id = item.move_id
+    SELECT 1
+    FROM public.account_move closing
+    JOIN reversal ON reversal.company_id = closing.company_id
+      AND (reversal.full_reversal_of_id = closing.id
+        OR starts_with(reversal.ref, 'Reversal of ' || closing.name))
+    WHERE closing.id = item.move_id
   )
   AND NOT EXISTS (
     SELECT 1

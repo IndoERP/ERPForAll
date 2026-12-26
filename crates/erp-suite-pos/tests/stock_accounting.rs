@@ -310,6 +310,17 @@ async fn till_tax() {
     )
     .await
     .unwrap();
+    // The entry that takes a closing back does not name the tax either, so both stay out of the report.
+    let undone = tx
+        .savepoint(async |tx| {
+            closing.call::<_, Value>(tx, "action_reverse", ()).await?;
+            tx.flush().await?;
+            assert_eq!(tx.execute(CLOSING_TAX, &[]).await?, 0);
+            Err::<(), _>(erp_fields::Error::user("undo the reversal"))
+        })
+        .await
+        .unwrap_err();
+    assert!(undone.to_string().contains("undo the reversal"), "{undone}");
     for (lock, expected) in [("9999-12-31", Cell::Null), ("2000-01-01", link)] {
         tx.execute(
             &format!("UPDATE res_company SET tax_lock_date='{lock}' WHERE id=$1"),
