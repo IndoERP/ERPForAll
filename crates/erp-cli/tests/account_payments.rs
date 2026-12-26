@@ -336,6 +336,32 @@ async fn customer_body() {
         second.cell(&mut tx, "is_reconciled").await.unwrap(),
         Cell::Bool(false)
     );
+
+    // the entry of a payment in a locked month moves to an open one, and the payment shows both dates
+    assert_eq!(
+        first.cell(&mut tx, "accounting_date").await.unwrap(),
+        first.cell(&mut tx, "date").await.unwrap()
+    );
+    let locked = d(2024, 1, 31);
+    tx.execute(
+        "UPDATE res_company SET fiscalyear_lock_date = $2 WHERE id = $1",
+        &[&company, &locked],
+    )
+    .await
+    .unwrap();
+    tx.invalidate_all().await.unwrap();
+    let paid_on = Cell::Date(d(2024, 1, 20));
+    let vals = RawVals::new().set_cell("date", paid_on.clone());
+    let late = payment(&mut tx, company, bank, b.customer, "70", vals).await;
+    try_call(&late, &mut tx, "action_post").await.unwrap();
+    assert_eq!(late.cell(&mut tx, "date").await.unwrap(), paid_on);
+    let booked = late.cell(&mut tx, "accounting_date").await.unwrap();
+    let entry = entry_of(&mut tx, &late).await;
+    assert_eq!(entry.cell(&mut tx, "date").await.unwrap(), booked);
+    assert!(
+        matches!(booked, Cell::Date(date) if date > locked),
+        "{booked:?}"
+    );
     tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();

@@ -74,6 +74,7 @@
                      domain="[('state', '=', 'draft'), ('journal_id', '=', journal_id), ('batch_type', '=', payment_type)]"/>
               <field name="company_id" readonly="1"/>
               <field name="move_id" readonly="1" invisible="not move_id"/>
+              <field name="accounting_date" readonly="1" invisible="not move_id"/>
               <field name="original_payment_evidence" string="Original payment evidence" readonly="1" invisible="not original_payment_evidence"/>
               <field name="outstanding_account_id" readonly="1" invisible="not move_id"/>
               <field name="destination_account_id" readonly="state != 'draft'"/>
