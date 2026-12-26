@@ -701,7 +701,10 @@ async fn billing_and_partial_reimbursement(
         assert_eq!(line.cell(tx, "price_unit").await.unwrap(), amount(100));
         assert_eq!(order.cell(tx, "amount_untaxed").await.unwrap(), amount(190));
         if withdraw {
+            // The order notes who took the expense back, so somebody with a contact does it.
+            let person = ensure_admin(tx, company).await;
             charge
+                .with_env(tx.env().with_user(person).sudo(true))
                 .call::<_, Value>(tx, "action_withdraw", ())
                 .await
                 .unwrap();
