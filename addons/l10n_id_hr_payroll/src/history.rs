@@ -6,7 +6,17 @@ use erp_sdk::{
     prelude::*,
     serde_json::{self, Value as Json},
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::RangeInclusive,
+};
+
+/// The inputs for pay without an Indonesian payslip: of the earlier months of the year, and of
+/// the month itself. The calculation of ID_PPH21 keeps them under the same names.
+pub(crate) const OUTSIDE: [[&str; 3]; 2] = [
+    ["ID_YTD_GROSS", "ID_YTD_DEDUCTION", "ID_YTD_WITHHELD"],
+    ["ID_MTD_GROSS", "ID_MTD_DEDUCTION", "ID_MTD_WITHHELD"],
+];
 
 #[derive(Default, Clone)]
 pub(crate) struct Totals {
@@ -47,8 +57,13 @@ fn overflow() -> Error {
 pub(crate) struct Prior {
     /// Each recipient type is taxed and filed on its own.
     by_recipient: BTreeMap<String, Paid>,
+    /// An imported payslip waits for the review of its tax basis.
     pub unverified_year: bool,
     pub unverified_month: bool,
+    /// The month and the payroll revision of each payslip without the Indonesian rules.
+    foreign: Vec<(u32, i64)>,
+    /// The months that an [`OUTSIDE`] input answers for, and the payroll revision it was given at.
+    stated: Vec<(RangeInclusive<u32>, i64)>,
 }
 impl Prior {
     pub(crate) fn paid(&self, recipient: &str) -> Paid {
@@ -59,6 +74,41 @@ impl Prior {
     }
     pub(crate) fn paid_mut(&mut self, recipient: &str) -> &mut Paid {
         self.by_recipient.entry(recipient.to_owned()).or_default()
+    }
+    /// Add the amounts that an officer gave under `OUTSIDE[index]` on a payslip of `month`.
+    pub(crate) fn state(
+        &mut self,
+        recipient: &str,
+        index: usize,
+        amounts: [i64; 3],
+        (month, this_month): (u32, bool),
+        revision: i64,
+    ) -> Result<()> {
+        let earlier = index == 0;
+        let months = if earlier { 1..=month - 1 } else { month..=month };
+        self.stated.push((months, revision));
+        self.paid_mut(recipient).add(amounts, this_month && !earlier)
+    }
+    /// Pay of `month` without the Indonesian rules, and nobody gave its amounts since.
+    pub(crate) fn unsettled(&self, month: u32) -> bool {
+        self.foreign
+            .iter()
+            .any(|(paid, revision)| *paid == month && !self.answered(month, *revision))
+    }
+    fn answered(&self, month: u32, revision: i64) -> bool {
+        self.stated
+            .iter()
+            .any(|(months, given)| months.contains(&month) && *given > revision)
+    }
+    /// The months before `month` whose pay is not known: every month of employment since `first`
+    /// needs a regular payslip or the amounts from an officer.
+    pub(crate) fn unknown_months(&self, recipient: &str, first: u32, month: u32) -> Vec<u32> {
+        let paid = self.paid(recipient).months;
+        (1..month)
+            .filter(|m| {
+                *m >= first && !paid.contains(m) && !self.answered(*m, -1) || self.unsettled(*m)
+            })
+            .collect()
     }
     /// The first month of this year as `recipient`, when service counts from `first`: the months
     /// before a change of the recipient type were filed under the other type.
@@ -276,12 +326,13 @@ pub(crate) async fn load(
                 id(r.get("employee_id"))?,
                 record_date(r.get("date_to"))?.ymd().1,
                 text_of(r.get("pay_kind"))? == "regular",
+                id(r.get("prior_payroll_revision"))?,
             ),
         );
     }
     let slip_ids: Vec<i64> = ownership.keys().copied().collect();
     let mut summarized = BTreeMap::<i64, BTreeMap<String, i64>>::new();
-    let mut recipients = BTreeMap::new();
+    let mut calculations = BTreeMap::new();
     // Only the tax line needs its calculation, the largest value of a line.
     for (codes, fields) in [
         (
@@ -311,9 +362,9 @@ pub(crate) async fn load(
             // counts as pay without the Indonesian rules.
             if r.contains_key("calculation")
                 && let Ok(kept) = localized(&r)
-                && let Some(Json::String(recipient)) = kept.get("recipient")
+                && let Some(recipient) = kept.get("recipient").and_then(Json::as_str)
             {
-                recipients.insert(slip, recipient.clone());
+                calculations.insert(slip, (recipient.to_owned(), kept));
             }
             summarized
                 .entry(slip)
@@ -321,18 +372,17 @@ pub(crate) async fn load(
                 .insert(text_of(r.get("code"))?.to_string(), money(r.get("amount"))?);
         }
     }
-    for (slip, (employee, m, regular)) in ownership {
+    for (slip, (employee, m, regular, revision)) in ownership {
         let p = priors.entry(employee).or_default();
-        let Some((gross, deduction, tax, recipient)) = summarized.get(&slip).and_then(|s| {
+        let Some((gross, deduction, tax, (recipient, kept))) = summarized.get(&slip).and_then(|s| {
             Some((
                 *s.get("ID_TAX_GROSS")?,
                 *s.get("ID_TAX_DEDUCTION")?,
                 *s.get("ID_PPH21")?,
-                recipients.get(&slip)?,
+                calculations.get(&slip)?,
             ))
         }) else {
-            p.unverified_year = true;
-            p.unverified_month |= m == month;
+            p.foreign.push((m, revision));
             continue;
         };
         let tax = tax.checked_neg().ok_or_else(overflow)?;
@@ -340,6 +390,13 @@ pub(crate) async fn load(
         paid.add([gross, deduction, tax], m == month)?;
         if regular {
             paid.months.insert(m);
+        }
+        for (index, codes) in OUTSIDE.iter().enumerate() {
+            let given = codes.map(|code| kept.get(code).and_then(Json::as_i64));
+            if let [Some(gross), Some(deducted), Some(withheld)] = given {
+                let amounts = [gross, deducted, withheld];
+                p.state(recipient, index, amounts, (m, m == month), revision)?;
+            }
         }
     }
     Ok(priors)

@@ -172,6 +172,20 @@ async fn refuse(tx: &mut Transaction, env: &Env, problems: Problems) -> Result<(
         .collect();
     Err(Error::validation(messages.join("\n")))
 }
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 /// December, and the month in which employment ends, settle the income tax of the year.
 fn settles_year(recipient: &str, employment_end: Option<Date>, period: Date) -> bool {
     let month_of = |day: Date| (day.ymd().0, day.ymd().1);
@@ -248,6 +262,33 @@ impl CalcRow<'_> {
             .get(key)
             .map(|v| money(Some(v)))
             .transpose()
+    }
+    /// The amounts of pay without an Indonesian payslip that the batch gives for this contract.
+    fn outside(&self, index: usize) -> Result<Option<[i64; 3]>> {
+        let codes = history::OUTSIDE[index];
+        let [gross, deducted, withheld] = codes;
+        let amounts = match (
+            self.input(gross)?,
+            self.input(deducted)?,
+            self.input(withheld)?,
+        ) {
+            (None, None, None) => return Ok(None),
+            (Some(gross), Some(deducted), Some(withheld)) => [gross, deducted, withheld],
+            _ => {
+                return Err(Error::validation(format!(
+                    "Enter {} together, including explicit zeroes.",
+                    codes.join(", ")
+                )));
+            }
+        };
+        let recipient = self.recipient()?;
+        if recipient == "employee" || recipient == "monthly_temp" && index == 1 {
+            return Ok(Some(amounts));
+        }
+        Err(Error::validation(format!(
+            "Remove {}: the income tax of this recipient type does not depend on that earlier pay.",
+            codes.join(", ")
+        )))
     }
     fn prior_line(&self, key: &str) -> Result<i64> {
         let m = map(self.ctx.get("results"))?;
@@ -591,6 +632,20 @@ impl CalcRow<'_> {
                         "Reconcile outstanding payroll history tax bases before computing PPh 21.",
                     ));
                 }
+                if (recipient == "employee" || recipient == "monthly_temp") && prior.unsettled(m) {
+                    return Err(Error::validation(format!(
+                        "Earlier pay of {} {y} is on a salary structure without the Indonesian rules. Add the inputs {} with its taxable gross, tax deductions and withheld PPh 21, including explicit zeroes.",
+                        MONTHS[m as usize - 1],
+                        history::OUTSIDE[1].join(", ")
+                    )));
+                }
+                for (index, codes) in history::OUTSIDE.iter().enumerate() {
+                    if let Some(amounts) = self.outside(index)? {
+                        for (code, amount) in codes.iter().zip(amounts) {
+                            audit.integer(code, amount);
+                        }
+                    }
+                }
                 audit.integer("slip_gross", gross);
                 audit.text("service_start", &start.to_string());
                 audit.text(
@@ -607,6 +662,16 @@ impl CalcRow<'_> {
                         }
                         let first =
                             prior.first_month(recipient, if sy == y { sm } else { 1 }, m);
+                        let unknown = prior.unknown_months(recipient, first, m);
+                        if !unknown.is_empty() {
+                            let unknown: Vec<&str> =
+                                unknown.iter().map(|m| MONTHS[*m as usize - 1]).collect();
+                            return Err(Error::validation(format!(
+                                "The yearly income tax needs the pay of {} {y}. Approve the payroll of these months first. For pay outside this payroll or on a salary structure without the Indonesian rules, add the inputs {} with the taxable gross, tax deductions and withheld PPh 21 of these months together, including explicit zeroes.",
+                                unknown.join(", "),
+                                history::OUTSIDE[0].join(", ")
+                            )));
+                        }
                         let months = i64::from(m - first + 1);
                         let annual_gross = add(paid.annual.gross, gross)?;
                         let deductions =
@@ -836,14 +901,34 @@ impl IndonesiaRun {
         let empty_prior = history::Prior::default();
         let audit_template = audit::Audit::new(&code, period);
         let mut problems = Problems::new();
+        let mut calcs = Vec::with_capacity(contexts.len());
         for (ctx, employee) in contexts.into_iter().zip(employees) {
-            let profile = map(ctx.get("indonesian_payroll_profile"))?;
             let calc = CalcRow {
                 ctx,
-                profile,
+                profile: map(ctx.get("indonesian_payroll_profile"))?,
                 run_kind: kind,
                 period,
             };
+            if code == "ID_PPH21" {
+                // Amounts given on any contract of the employee answer for all of them.
+                for index in 0..history::OUTSIDE.len() {
+                    match calc.outside(index) {
+                        Ok(None) => {}
+                        Ok(Some(amounts)) => history.entry(employee).or_default().state(
+                            calc.recipient()?,
+                            index,
+                            amounts,
+                            (period.ymd().1, true),
+                            i64::MAX,
+                        )?,
+                        Err(error) => note(&mut problems, employee, error)?,
+                    }
+                }
+            }
+            calcs.push((calc, employee));
+        }
+        refuse(tx, this.env(), std::mem::take(&mut problems)).await?;
+        for (calc, employee) in calcs {
             let prior = history.get(&employee).unwrap_or(&empty_prior);
             let mut audit = audit_template.clone();
             let value = match calc.amount(&code, prior, &mut audit) {

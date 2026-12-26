@@ -395,12 +395,161 @@ async fn each_recipient_type_is_settled_on_its_own(mut office: Office) {
     );
 }
 
+/// The inputs for earlier pay, `YTD` for the months before and `MTD` for the same month.
+fn earlier_pay(
+    person: i64,
+    codes: [&'static str; 3],
+    amounts: [i64; 3],
+) -> Vec<(i64, &'static str, i64)> {
+    let pairs = codes.into_iter().zip(amounts);
+    pairs.map(|(code, amount)| (person, code, amount)).collect()
+}
+const YTD: [&str; 3] = ["ID_YTD_GROSS", "ID_YTD_DEDUCTION", "ID_YTD_WITHHELD"];
+const MTD: [&str; 3] = ["ID_MTD_GROSS", "ID_MTD_DEDUCTION", "ID_MTD_WITHHELD"];
+
+/// Payroll starts in July: December names the months without a payslip, also a month that is
+/// computed and not approved, until the pay of the earlier system is entered.
+async fn december_needs_the_pay_of_the_whole_year(mut office: Office) {
+    let person = office.employee("Paid elsewhere until June").await;
+    office
+        .contract(person, day(2026, 1, 1), RawVals::new())
+        .await;
+    office.approve_months(7..=10).await;
+    let november = office.month(11, &[]).await;
+    office.compute(&november).await;
+    let december = office.month(12, &[]).await;
+    let error = office.refused(&december).await;
+    assert!(
+        error.contains("Paid elsewhere until June: ")
+            && error.contains("January, February, March, April, May, June, November 2026"),
+        "{error}"
+    );
+    office.approve(&november).await;
+    let error = office.refused(&december).await;
+    assert!(error.contains("May, June 2026"), "{error}");
+
+    let amounts = [60_000_000, 0, 1_200_000];
+    let mut inputs = earlier_pay(person, YTD, amounts).into_iter();
+    let (_, code, amount) = inputs.next().unwrap();
+    office.input(&december, person, None, code, amount).await;
+    let error = office.refused(&december).await;
+    assert!(error.contains("ID_YTD_WITHHELD together"), "{error}");
+    for (_, code, amount) in inputs {
+        office.input(&december, person, None, code, amount).await;
+    }
+    office.approve(&december).await;
+    let (tax, kept) = office.lines(&december, person, "ID_PPH21").await.remove(0);
+    assert_eq!(tax, -575_000);
+    assert_eq!(kept["annual_gross"], 120_000_000);
+    assert_eq!(kept["already_withheld"], 2_200_000);
+    assert_eq!(kept["ID_YTD_GROSS"], 60_000_000);
+    let file = office
+        .export(&december, "bpa1", salary_only(person, 120_000_000))
+        .await
+        .unwrap();
+    assert!(
+        file.contains("<Article21IncomeTax>2200000</Article21IncomeTax>"),
+        "{file}"
+    );
+}
+
+/// Pay on a structure without the Indonesian rules, until 15 November, is entered once: for the
+/// month of the change with its own inputs, for the months before with the settlement.
+async fn pay_on_another_structure_is_entered_once(mut office: Office) {
+    let plain = create(
+        &mut office.tx,
+        "hr.payroll.structure",
+        named("Trainees", office.company),
+    )
+    .await
+    .int()
+    .unwrap();
+    create(
+        &mut office.tx,
+        "hr.salary.rule",
+        named("Allowance", office.company)
+            .set_cell("structure_id", Cell::Id(plain))
+            .set_cell("code", Cell::Str("ALLOWANCE".into()))
+            .set_cell("kind", Cell::Str("wage".into())),
+    )
+    .await;
+    let person = office.employee("Trainee until November").await;
+    let trainee = RawVals::new()
+        .set_cell("payroll_structure_id", Cell::Id(plain))
+        .set_cell("date_end", Cell::Date(day(2026, 11, 15)));
+    office.contract(person, day(2026, 10, 1), trainee).await;
+    let since_october =
+        RawVals::new().set_cell("id_service_start", Cell::Date(day(2026, 10, 1)));
+    office
+        .contract(person, day(2026, 11, 16), since_october)
+        .await;
+    for month in 10..=11 {
+        let batch = office.month(month, &[]).await;
+        let other = RawVals::new().set_cell("structure_id", Cell::Id(plain));
+        batch.write(&mut office.tx, other).await.unwrap();
+        office.approve(&batch).await;
+    }
+
+    let november = office.month(11, &[]).await;
+    let error = office.refused(&november).await;
+    assert!(
+        error.contains("Trainee until November: Earlier pay of November 2026")
+            && error.contains("ID_MTD_GROSS"),
+        "{error}"
+    );
+    for (_, code, amount) in earlier_pay(person, MTD, [5_000_000, 0, 0]) {
+        office.input(&november, person, None, code, amount).await;
+    }
+    office.approve(&november).await;
+    assert_eq!(
+        office.amounts(&november, person, "ID_PPH21").await,
+        [-200_000]
+    );
+    let position = json!({ person.to_string(): { "Position": "Staff" } });
+    let file = office.export(&november, "bpmp", position).await.unwrap();
+    assert!(file.contains("<Gross>10000000</Gross>"), "{file}");
+
+    let december = office.month(12, &[]).await;
+    let error = office.refused(&december).await;
+    assert!(error.contains("the pay of October 2026"), "{error}");
+    for (_, code, amount) in earlier_pay(person, YTD, [10_000_000, 0, 0]) {
+        office.input(&december, person, None, code, amount).await;
+    }
+    office.approve(&december).await;
+    let (tax, kept) = office.lines(&december, person, "ID_PPH21").await.remove(0);
+    assert_eq!((tax, &kept["annual_gross"]), (200_000, &json!(30_000_000)));
+    assert_eq!(kept["employment_months"], 3);
+
+    // a later batch of the year reads the amounts from the approved payslips
+    let bonus = [(person, "ID_VARIABLE", 1_000_000)];
+    let (from, to) = (day(2026, 12, 1), day(2026, 12, 31));
+    let bonus = office.batch("adjustment", from, to, &bonus).await;
+    office.approve(&bonus).await;
+    let (_, kept) = office.lines(&bonus, person, "ID_PPH21").await.remove(0);
+    assert_eq!(kept["annual_gross"], 31_000_000);
+    let gross = salary_only(person, 31_000_000);
+    office.export(&bonus, "bpa1", gross).await.unwrap();
+
+    let freelancer = office.employee("Freelancer").await;
+    let fees = RawVals::new().set_cell("id_tax_recipient", Cell::Str("professional".into()));
+    office.contract(freelancer, day(2026, 12, 1), fees).await;
+    let inputs = earlier_pay(freelancer, YTD, [0; 3]);
+    let batch = office.batch("adjustment", from, to, &inputs).await;
+    let error = office.refused(&batch).await;
+    assert!(
+        error.contains("Freelancer: Remove ID_YTD_GROSS"),
+        "{error}"
+    );
+}
+
 async fn yearly_tax() {
-    let (_db, orm, companies) = companies(2).await;
+    let (_db, orm, companies) = companies(4).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     approvals_of_the_month_count_whatever_their_dates(office().await).await;
     each_recipient_type_is_settled_on_its_own(office().await).await;
+    december_needs_the_pay_of_the_whole_year(office().await).await;
+    pay_on_another_structure_is_entered_once(office().await).await;
 }
 #[test]
 fn income_tax_is_settled_on_the_whole_month_and_year() {
