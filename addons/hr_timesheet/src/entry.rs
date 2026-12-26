@@ -77,9 +77,10 @@ impl Entry {
         }
         let mut vals = RawVals::new().set_cell(field, Cell::Id(id));
         if field == "task_id" {
+            // Somebody assigned to a task of an invitation-only project works on it without
+            // reading the project.
             let p = row.related(tx, "project_id").await?;
             if !p.is_empty() {
-                p.check_access(tx, Operation::Read).await?;
                 vals.insert("project_id".into(), Cell::Id(p.int()?));
             }
         }
@@ -135,10 +136,11 @@ impl Entry {
                 return Err(Error::validation("Billable work requires a project."));
             }
             if let Some(Cell::Id(id)) = vals.get("project_id") {
-                let project = env.records("project.project")?.browse([*id])?;
-                project.check_access(tx, Operation::Read).await?;
-                let distribution = project
-                    .with_env(env.sudo(true))
+                // The source above admitted the caller to the work.
+                let distribution = env
+                    .sudo(true)
+                    .records("project.project")?
+                    .browse([*id])?
                     .cell(tx, "analytic_distribution")
                     .await?;
                 if let Cell::Json(raw) = &distribution {
