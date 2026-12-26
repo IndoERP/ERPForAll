@@ -13,14 +13,15 @@ fn map<const N: usize>(items: [(&str, Value); N]) -> Value {
 }
 
 /// The fields the compiled views show this user, as (model, field).
-async fn shown_fields(tx: &mut Transaction, env: &Env) -> BTreeSet<(String, String)> {
+async fn shown_fields(
+    tx: &mut Transaction,
+    env: &Env,
+    module: &str,
+    views: &[(&str, &str, &str)],
+) -> BTreeSet<(String, String)> {
     let mut shown = BTreeSet::new();
-    for (model, view, kind) in [
-        ("account.move", "view_invoice_form", "form"),
-        ("account.move.line", "view_invoice_line_form", "form"),
-        ("account.move.line", "view_invoice_line_list", "list"),
-    ] {
-        let view = xmlid(tx, "account", view).await;
+    for &(model, view, kind) in views {
+        let view = xmlid(tx, module, view).await;
         let requested = vec![Value::list([Value::Int(view), Value::str(kind)])];
         let Value::Json(compiled) = env
             .records(model)
@@ -33,7 +34,7 @@ async fn shown_fields(tx: &mut Transaction, env: &Env) -> BTreeSet<(String, Stri
             .await
             .unwrap()
         else {
-            panic!("expected compiled invoice views");
+            panic!("expected compiled views");
         };
         for view in compiled["views"].as_array().unwrap() {
             for node in view["nodes"].as_array().unwrap() {
@@ -68,7 +69,17 @@ fn an_accountant_without_sales_rights_reads_every_field_of_a_sales_invoice_form(
         let orm = policy_orm(&f.db, &f.installed).await;
         let mut tx = orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
         let env = tx.env().with_company(f.company).unwrap();
-        let shown = shown_fields(&mut tx, &env).await;
+        let shown = shown_fields(
+            &mut tx,
+            &env,
+            "account",
+            &[
+                ("account.move", "view_invoice_form", "form"),
+                ("account.move.line", "view_invoice_line_form", "form"),
+                ("account.move.line", "view_invoice_line_list", "list"),
+            ],
+        )
+        .await;
         assert!(
             shown.contains(&("account.move".into(), "partner_id".into())),
             "the invoice form is compiled: {shown:?}"
@@ -174,6 +185,20 @@ fn a_receivables_clerk_can_invoice_a_confirmed_sale_without_editing_its_terms() 
         let mut tx = orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
         let env = env_of(&tx, f.company);
         let orders = env.records("sale.order").unwrap();
+        let shown = shown_fields(
+            &mut tx,
+            &env,
+            "sale",
+            &[
+                ("sale.order", "view_order_billing_form", "form"),
+                ("sale.order.line", "sale_order_line_view_list", "list"),
+            ],
+        )
+        .await;
+        assert!(shown.contains(&("sale.order".into(), "order_line".into())));
+        assert!(shown.contains(&("sale.order".into(), "invoice_status".into())));
+        assert!(shown.contains(&("sale.order.line".into(), "price_unit".into())));
+        assert!(!shown.contains(&("sale.order.line".into(), "purchase_price".into())));
         let quote = orders.browse(quotation.ids()).unwrap();
         assert!(
             quote

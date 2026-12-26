@@ -387,14 +387,7 @@ The total with taxes and
             <field name="amount_total"/><field name="invoicing_closed"/>
             <field name="invoice_status" widget="badge"/>
           </group>
-          <field name="order_line" readonly="1">
-            <list>
-              <field name="name"/><field name="product_uom_qty"/>
-              <field name="qty_delivered"/><field name="qty_invoiced"/>
-              <field name="qty_to_invoice"/><field name="price_unit"/>
-              <field name="price_total"/>
-            </list>
-          </field>
+          <field name="order_line" readonly="1"/>
         </sheet>
       </form>
     </field>
