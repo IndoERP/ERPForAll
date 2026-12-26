@@ -370,15 +370,9 @@ fn only_a_route_that_pulls_the_goods_from_elsewhere_refuses_a_sale() {
         let salesperson = user(&mut tx, "route-choice", "group_sale_salesman").await;
         let world = world(&mut tx).await;
         let goods = product(&mut tx, "Bought pump", "consu").await;
-        let row = &tx
-            .query(
-                "SELECT t.id,t.categ_id FROM product_product p
-                 JOIN product_template t ON t.id=p.product_tmpl_id WHERE p.id=$1",
-                &[&goods],
-            )
-            .await
-            .unwrap()[0];
-        let (template, parent): (i64, i64) = (row.get(0), row.get(1));
+        let variant = tx.env().records("product.product").unwrap().browse([goods]).unwrap();
+        let template = many2one(&mut tx, &variant, "product_tmpl_id").await.unwrap();
+        let parent = xmlid(&mut tx, "product", "product_category_goods").await;
         let category = tx
             .env()
             .records("product.category")
