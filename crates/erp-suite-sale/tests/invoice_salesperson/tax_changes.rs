@@ -124,7 +124,26 @@ fn a_tax_in_use_keeps_its_calculation_and_is_not_deleted() {
 
             let document = regular(&f, &mut tx, &order, sale, None).await.unwrap();
             post(&mut tx, &document).await;
+            // the same total on two accounts would split the credit note differently
+            let share = |percent: i64| {
+                RawVals::new().set_cell("factor_percent", Cell::Decimal(Decimal::from(percent)))
+            };
+            let mut shares = Vec::new();
+            let lines = tax.related(&mut tx, "repartition_line_ids").await.unwrap();
+            for line in lines.iter() {
+                if line.cell(&mut tx, "repartition_type").await.unwrap() == text("tax") {
+                    let document = line.cell(&mut tx, "document_type").await.unwrap();
+                    shares.push(Command::update(id(line.ids()[0]), share(60)));
+                    shares.push(Command::create(
+                        share(40)
+                            .set_cell("document_type", document)
+                            .set_cell("repartition_type", text("tax"))
+                            .set_cell("sequence", Cell::Int(9)),
+                    ));
+                }
+            }
             for change in [
+                RawVals::new().set_commands("repartition_line_ids", shares),
                 rate(12),
                 RawVals::new().set_cell("amount_type", text("division")),
                 RawVals::new().set_cell("price_include_override", text("tax_included")),
@@ -154,6 +173,7 @@ fn a_tax_in_use_keeps_its_calculation_and_is_not_deleted() {
             // what calculates the same may be written
             let same = rate(10)
                 .set_cell("invoice_label", text("VAT"))
+                .set_cell("sequence", Cell::Int(5))
                 .set_cell("price_include_override", text("tax_excluded"));
             write(&mut tx, &tax, same).await.unwrap();
             write(&mut tx, &company, included()).await.unwrap();
@@ -174,7 +194,16 @@ fn a_tax_in_use_keeps_its_calculation_and_is_not_deleted() {
             amount(&mut tx, &document, "amount_total", 1000).await;
             assert_eq!(unlink(&mut tx, &zero).await.unwrap_err().message(), used);
 
+            // the order of the taxes counts once one of them raises the base of the next
             let unused = tax.copy(&mut tx, None).await.unwrap();
+            let compound = RawVals::new().set_cell("include_base_amount", Cell::Bool(true));
+            write(&mut tx, &unused, compound).await.unwrap();
+            let later = RawVals::new().set_cell("sequence", Cell::Int(6));
+            let error = write(&mut tx, &tax, later).await.unwrap_err();
+            assert!(
+                error.message().contains("Posted entries use the tax"),
+                "{error}"
+            );
             unlink(&mut tx, &unused).await.unwrap();
         }
         // the database refuses it too, for a document that is saved at the same moment

@@ -107,8 +107,9 @@ impl Guard {
     }
 }
 
-/// What decides the amounts of each existing tax among `ids`. The distribution counts with its sum:
-/// its accounts may change, because a credit note repeats the shares and not the accounts.
+/// What decides the amounts of each existing tax among `ids`. The shares of the distribution count,
+/// its accounts and tags do not. The sequence counts once a tax of the company tree raises the base
+/// of later ones; without such a tax the order changes no amount.
 async fn calculations(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<(i64, String)>> {
     tx.flush().await?;
     let rows = tx
@@ -117,7 +118,10 @@ async fn calculations(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<(i64, Str
                  COALESCE(NULLIF(t.price_include_override, ''), c.account_price_include), \
                  COALESCE(t.include_base_amount, false), \
                  COALESCE(t.is_base_affected, false), \
-                 (SELECT trim_scale(SUM(r.factor_percent)) FROM account_tax_repartition_line r \
+                 CASE WHEN EXISTS (SELECT 1 FROM account_tax b WHERE b.root_company_id=t.root_company_id \
+                                   AND b.include_base_amount) THEN t.sequence END, \
+                 (SELECT jsonb_agg(trim_scale(r.factor_percent) ORDER BY r.factor_percent) \
+                  FROM account_tax_repartition_line r \
                   WHERE r.tax_id=t.id AND r.document_type='invoice' AND r.repartition_type='tax'))::text \
              FROM account_tax t JOIN res_company c ON c.id=t.company_id \
              WHERE t.id=ANY($1::int8[]) ORDER BY t.id",
