@@ -16,6 +16,8 @@ Correct a posting on the order itself: an **Unbuild** or **Rework** transaction 
 
 When a vendor returns fewer good pieces for good, a Manufacturing Manager selects **Accept Vendor Shortage** on the operation after the last receipt and enters the reason. The operation and the order can then be finished. The service purchase order may stay as it is or be lowered to the quantity that came back.
 
+An output that failed its inspection waits until a retest passes or its hold is released. An Inventory Administrator who is also a Manufacturing Quality Inspector writes the reason on the inspection and selects **Release Quality Hold**. The inspection stays failed in the history, and the output can be received.
+
 A Manufacturing Manager stops an order that will not be made with **Cancel Order** and enters the reason. First take back everything that is posted, the outputs before the components, and pause a running operation. The open operations then leave the shop floor and the schedule, and the next plan proposes the demand again. If an outside operation has a service purchase order, cancel that first. If a batch gave no usable output, take its components back with **Unbuild**, record them as **Scrap** and cancel the order. Delete an order that is still a draft.
 
 ## Cost an order
