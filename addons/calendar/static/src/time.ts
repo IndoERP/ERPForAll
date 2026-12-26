@@ -86,6 +86,7 @@ export interface Block {
   employee_id: number | null;
   kind: string;
   all_day: boolean;
+  zone?: string;
 }
 export interface Agenda {
   meetings: Meeting[];

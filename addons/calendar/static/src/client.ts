@@ -473,7 +473,7 @@ export function meetingCalendar(
             "This range exceeds 1,000 meetings. Choose a shorter range or My agenda.",
           ),
         );
-      return { records: calendarRecords(data, domain) };
+      return { records: calendarRecords(data, domain, zone) };
     },
     canOpen: (row) => Boolean(row.meeting),
     async open(record) {
