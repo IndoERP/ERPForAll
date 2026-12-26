@@ -404,7 +404,14 @@ async fn check_copy_of_a_readable_order(
         .begin(SUPERUSER_ID)
         .await
         .expect("signing request");
-    let request = create_row(&mut tx, "sign.request", named("Order terms")).await;
+    let env = tx.env().with_company(company).expect("company");
+    let requests = env.records("sign.request").expect("signing requests");
+    let request = requests
+        .create(&mut tx, vec![named("Order terms")])
+        .await
+        .expect("signing request")
+        .int()
+        .expect("id");
     let link = RawVals::new()
         .set_cell("request_id", Cell::Id(request))
         .set_cell("document_id", Cell::Id(document))
