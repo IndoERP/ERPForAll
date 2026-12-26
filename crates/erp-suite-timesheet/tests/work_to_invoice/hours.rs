@@ -691,8 +691,8 @@ fn sales_releases_rounded_hours_and_takes_them_back() {
     });
 }
 
-/// The reviewer opens an approved week again while nobody uses its hours, and the reviewer or HR
-/// closes the weeks of people who left.
+/// The reviewer opens an approved week again while nobody uses its hours, an analyst values time
+/// that was approved without a rate, and the reviewer or HR closes the weeks of people who left.
 #[test]
 fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
     support::run(|| async {
@@ -736,7 +736,7 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
             panic!("eight users");
         };
         let person = office.hire(worker, "Site worker", Some(150_000)).await;
-        let joiner = office.hire(newcomer, "Newcomer", Some(150_000)).await;
+        let joiner = office.hire(newcomer, "Newcomer", None).await;
         let task = ("project.task", office.task);
         let internal = ("internal", 0);
 
@@ -930,6 +930,79 @@ fn approved_weeks_are_reopened_valued_and_closed_for_people_who_left() {
         .await;
         assert!(refused.contains("was corrected on 2020-02-12"), "{refused}");
         tx.rollback().await.unwrap();
+        drop(tx);
+
+        // Time approved without a rate is valued later, together with its corrections.
+        let mut tx = office.begin(newcomer).await;
+        let unvalued = log(&mut tx, "2020-02-05", internal, 60, false)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let approved = office.submit(newcomer, unvalued).await;
+        office.review(lead, approved, "approve", "").await;
+        let mut tx = office.begin(newcomer).await;
+        let shorter = correct(&mut tx, unvalued, "2020-02-12", -30).await.unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let approved = office.submit(newcomer, shorter).await;
+        office.review(lead, approved, "approve", "").await;
+        let without_cost = async |tx: &mut Transaction| {
+            let domain = erp_sdk::Domain::from_json(&erp_sdk::serde_json::json!([
+                ["state", "=", "approved"],
+                "|",
+                ["hourly_cost", "=", 0],
+                ["hourly_cost", "=", false]
+            ]))
+            .unwrap();
+            let entries = tx.env().records(ENTRY).unwrap();
+            let mut found = entries.search(tx, &domain).await.unwrap().ids();
+            found.sort_unstable();
+            found
+        };
+        let value = async |tx: &mut Transaction| {
+            let entries = tx.env().records(ENTRY).unwrap();
+            let entries = entries.browse([shorter, unvalued]).unwrap();
+            entries.call::<_, ()>(tx, "action_value_time", ()).await
+        };
+        let mut tx = office.begin(analyst).await;
+        form(&mut tx, ENTRY, Value::False, "search", "without_cost").await;
+        assert_eq!(without_cost(&mut tx).await, [unvalued, shorter]);
+        assert_eq!(
+            cost(&mut tx, unvalued).await,
+            (Decimal::ZERO, Decimal::ZERO, 1, 60, Decimal::ZERO)
+        );
+        let refused = refusal(&mut tx, value).await;
+        assert!(refused.contains("Ask HR to set"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = office.system().await;
+        record(&tx, "hr.employee", joiner)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("hourly_cost", number(150_000)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(lead).await;
+        let refused = refusal(&mut tx, value).await;
+        assert!(refused.contains("labour cost analyst"), "{refused}");
+        tx.rollback().await.unwrap();
+        drop(tx);
+        let mut tx = office.begin(analyst).await;
+        let action = xid(&mut tx, "hr_timesheet", "action_value_selected").await;
+        let selection = [shorter, unvalued].map(|id| RealId::new(id).unwrap());
+        let request = RunRequest::new(ActionId::new(action).unwrap(), ENTRY, &selection);
+        let env = tx.env();
+        run_server_action(&mut tx, &env, &request).await.unwrap();
+        assert_eq!(cost(&mut tx, unvalued).await, valued(150_000, 60));
+        assert_eq!(cost(&mut tx, shorter).await, valued(150_000, -30));
+        assert!(without_cost(&mut tx).await.is_empty());
+        let refused = refusal(&mut tx, value).await;
+        assert!(refused.contains("already has an hourly cost"), "{refused}");
+        tx.commit().await.unwrap();
         drop(tx);
 
         // The newcomer leaves with an open week and a running timer.

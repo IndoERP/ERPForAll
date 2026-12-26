@@ -10,6 +10,8 @@ The reviewer can choose **Reopen week** on an approved week and give a reason, f
 
 When an employee left, or moved to another company, nobody can submit their open weeks. Registering the departure names these weeks. The reviewer finds them in **Awaiting My Approval** and approves them with a reason; the history shows **Approved on behalf**. The reviewer can also discard a timer that still runs and correct approved time. An HR administrator does the same when the employee has no reviewer in that company any more. Decide a submitted week before you change the employee's company.
 
+When an employee has no hourly cost, the approval records a labour cost of 0. A labour cost analyst finds this time in **Labour Cost Analysis** with the filter **Without hourly cost**. Ask HR to set the hourly cost, then select the entries in the list and choose **Actions → Record labour cost**. Time that already has a rate does not change.
+
 ## Billing approved project hours
 
 In Sales configure an hourly service invoiced on delivered quantities. Add the service to the customer's order with the agreed hourly price, discount and taxes, and confirm the order. A sales manager links the project to that order line in **Timesheets → Hourly Billing Contracts**. The project and order must share a customer and company.
