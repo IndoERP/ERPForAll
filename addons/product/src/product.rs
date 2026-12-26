@@ -60,7 +60,8 @@ pub struct ProductProduct {
     )]
     pub price_extra: Decimal,
 
-    /// Catalog sales price: template list_price + price_extra, writable for manual override.
+    /// Catalog sales price: template list_price + price_extra. Written on the only variant of a
+    /// product it changes the product's price.
     #[field(
         float,
         digits = "Product Price",
@@ -68,7 +69,8 @@ pub struct ProductProduct {
         inverse = "_set_lst_price",
         store = true,
         readonly = false,
-        string = "Sales Price"
+        string = "Sales Price",
+        help = "The product's sales price plus the extra prices of the attribute values. With several variants it is set on the product: the sales price for all of them, and the extra price of an attribute value for the variants that have it."
     )]
     pub lst_price: Decimal,
 
@@ -427,23 +429,39 @@ impl ProductProduct {
         Ok(())
     }
 
-    /// Inverse lst_price writes back to template list_price for single variant.
+    /// A price typed on the only active variant goes to the product, less the extra price. With
+    /// several variants the price of one follows from the product and its attribute values, so
+    /// another price is refused: the next change of the product's price would drop it.
     #[method]
     async fn _set_lst_price(this: &RecordSet<ProductProduct>, tx: &mut Transaction) -> Result<()> {
         let tmpl_model = this.env().records("product.template")?;
         let prices = this.mapped(tx, ProductProduct::LST_PRICE).await?;
+        let extras = this.mapped(tx, ProductProduct::PRICE_EXTRA).await?;
         let tmpl_ids = this.mapped(tx, ProductProduct::PRODUCT_TMPL_ID).await?;
 
-        for (tmpl_opt, lst_price) in tmpl_ids.into_iter().zip(prices) {
-            if let Some(tmpl_id) = tmpl_opt {
-                let domain = Domain::condition("product_tmpl_id", Operator::Eq, tmpl_id.get())?;
-                let variants = this.search(tx, &domain).await?;
-                if variants.len() == 1 {
-                    let tmpl = tmpl_model.browse_ids([tmpl_id]);
-                    let mut vals = RawVals::new();
-                    vals.insert("list_price".into(), Cell::Decimal(lst_price));
-                    tmpl.write(tx, vals).await?;
-                }
+        for (((id, tmpl_opt), lst_price), extra) in
+            this.ids().into_iter().zip(tmpl_ids).zip(prices).zip(extras)
+        {
+            let Some(tmpl_id) = tmpl_opt else { continue };
+            let tmpl = tmpl_model.browse_ids([tmpl_id]);
+            let others = Domain::condition("product_tmpl_id", Operator::Eq, tmpl_id.get())?
+                & Domain::condition("active", Operator::Eq, true)?
+                & Domain::condition("id", Operator::Ne, id)?;
+            if this.search_count(tx, &others, Some(1)).await? == 0 {
+                tmpl.write(
+                    tx,
+                    RawVals::new().set_cell("list_price", Cell::Decimal(lst_price - extra)),
+                )
+                .await?;
+                continue;
+            }
+            let Cell::Decimal(list_price) = tmpl.cell(tx, "list_price").await? else {
+                return Err(Error::programming("A product needs a sales price."));
+            };
+            if lst_price != list_price + extra {
+                return Err(Error::user(
+                    "This product has several variants, so the sales price of one variant cannot be typed. Change the sales price on the product, or the extra price of the attribute value under Extra Prices.",
+                ));
             }
         }
         Ok(())
