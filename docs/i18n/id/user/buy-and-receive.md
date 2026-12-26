@@ -8,7 +8,7 @@ kind: "task"
 module: "purchase"
 version: "next"
 lang: "id"
-source_hash: "01231b3bb92b344cd5c3866ac9c2a601fd94fc9891f67a25e08cda6f4c1aa2ec"
+source_hash: "e4202dac3670c13bdddc63e7a8f1394252c3e870db3a3880f54678855c446a91"
 models: []
 rpc: []
 spec_ids: []
@@ -71,7 +71,7 @@ Saat kiriman tiba di gudang:
 
 1. Pada Pesanan Pembelian yang barangnya sudah diterima, klik **Create Bill** (membutuhkan hak akses Purchase sekaligus Accounting).
 2. ERPForAll membuka draf Tagihan Pemasok berisi kuantitas diterima, harga PO, pajak masukan, **Bill Date** bawaan otomatis, serta status **Purchase Match** (**Matched** ketika kuantitas dipesan, diterima, dan ditagih cocok pada pencocokan 3 arah).
-3. Verifikasi **Bill Date** serta nomor referensi faktur pemasok, cocokkan dengan tagihan fisik dari pemasok, lalu klik **Confirm** untuk memposting (`BILL/...`).
+3. Masukkan **Vendor Invoice Number** dan **Bill Date** sesuai faktur pemasok. Cocokkan nilai tiap baris dengan faktur tersebut lalu klik **Confirm** untuk memposting tagihan (`BILL/...`).
 4. Klik **Register Payment** untuk melunasi tagihan hingga berstatus **PAID**. Pada PO, **Billed Qty** terbarui dan status berubah menjadi **Fully Billed**.
 
 ![Tagihan Pemasok yang dibuat dari Pesanan Pembelian memverifikasi kesesuaian jumlah dipesan, diterima, dan ditagih dengan status Purchase Match: Matched.](../../../assets/user-manual/purchasing/vendor-bill-3way-match.webp)
@@ -95,7 +95,7 @@ Jika barang yang sudah diterima ternyata rusak atau ditolak setelah validasi:
 * **Penerimaan yang keliru dibatalkan**. Klik **Create Receipt** di pesanan terkonfirmasi untuk menerima barang yang belum diterima dan belum tercantum pada penerimaan terbuka. Setelah **Cancel** lalu **Set to Draft**, konfirmasi ulang pesanan untuk membuat penerimaan baru.
 * **Nomor pesanan pemasok** bisa Anda masukkan di **Vendor Reference** juga setelah pesanan dikonfirmasi.
 * **Kelebihan tagihan pada satu baris**. Untuk menagih baris lain, klik **Bill Remaining**. Koreksi draf tagihan atau gunakan **Credit Note** pada tagihan yang sudah diposting untuk unit yang melebihi penerimaan.
-* **Satu faktur pemasok untuk beberapa pesanan**. Buat tagihan dari setiap pesanan dan cantumkan nomor faktur pemasok yang sama pada semuanya. Di salah satu tagihan, buka **Register Payment** lalu tambahkan tagihan lainnya.
+* **Satu faktur pemasok untuk beberapa pesanan**. Buat tagihan dari setiap pesanan dan tambahkan nomor pesanan pada **Vendor Invoice Number**, misalnya `INV-0912 / PO00012`. Di salah satu tagihan, buka **Register Payment** lalu tambahkan tagihan lainnya.
 * **Penagihan Penerimaan Parsial**: Saat kebijakan penagihan berbasis **Received Quantities** aktif, ERPForAll hanya menagih jumlah yang sudah divalidasi di gudang. Validasi backorder terlebih dahulu sebelum menagih sisanya.
 
 Untuk studi kasus menyeluruh dari Blanket Agreement dan RFQ Alternatif hingga backorder, tagihan 3-way match, pembayaran, dan retur, lihat [Contoh Full Cycle Pembelian: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).

@@ -8,7 +8,7 @@ kind: "task"
 module: "account"
 version: "next"
 lang: "id"
-source_hash: "406e67f79f5aea8a887c54d7d7816249bb114791100346d26b062e430a8f8d5d"
+source_hash: "a637813f535f3f8b9d4bf315536792078e013f82d4b81328d14a868aef4f79a1"
 models: []
 rpc: []
 spec_ids: []
@@ -33,7 +33,7 @@ Pastikan hal berikut sebelum mencatat transaksi AR/AP:
 
 1. Buka **Accounting → Customers → Invoices**. Strip dasbor di bagian atas menampilkan kartu ikon **Draft**, **Posted**, dan **Unpaid** lengkap dengan pemilih periode inline—klik kartu mana pun untuk menyaring seketika. Klik **+ New** untuk membuat faktur.
 2. Pilih **Customer**, periksa **Invoice Date**, **Payment Terms** (atau **Due Date**), **Journal**, dan **Currency** (jurnal, perusahaan, dan tanggal bawaan terisi otomatis). Pelanggan dapat berupa kontak atau alamat penagihan suatu perusahaan. Faktur ditujukan kepada kontak tersebut, sedangkan nilai faktur dan pembayarannya tetap tercatat atas nama perusahaan.
-3. Pada tab **Invoice Lines**, klik **Add a line** untuk memilih **Product** (atau isi deskripsi), **Quantity**, **Unit Price**, **Discount (%)** bila ada, serta **Taxes** (misalnya `VAT 11% (Sales)`).
+3. Pada tab **Invoice Lines**, klik **Add a line** untuk memilih **Product** (atau isi deskripsi), **Quantity**, **Unit Price**, **Discount (%)** bila ada, serta **Taxes** (misalnya `VAT 11% (Sales)`). Untuk menagih dengan satuan lain, misalnya karton, pilih satuan terlebih dahulu lalu periksa harga. Sistem mengganti harga yang Anda ketik dengan harga produk dalam satuan tersebut.
 4. Klik **Save** lalu tinjau **Untaxed Amount**, **Tax**, dan **Total**.
 5. Klik **Confirm** (atau **Post**). ERPForAll menerbitkan nomor faktur resmi (misalnya `INV/2026/00025`), memposting jurnal piutang serta pendapatan/pajak, dan menampilkan tombol **Send by Email** (dengan **Preview PDF**), **Register Payment**, serta **Credit Note**.
 
@@ -64,6 +64,30 @@ Klik **Block Payment** pada faktur, tagihan, atau nota kredit yang sudah diposti
 
 Penahanan tidak menghentikan pembayaran yang sudah ada atau yang dibuat melalui **Payments** tanpa memilih tagihan. Periksa tagihan pemasok yang ditahan sebelum mencocokkan pembayaran secara manual.
 
+<a id="open-credits"></a>
+### Menggunakan kredit atau uang muka yang masih tersedia
+
+Nota kredit atau pembayaran yang belum digunakan dapat melunasi faktur pelanggan yang sama. Langkah berikut juga berlaku untuk tagihan pemasok.
+
+1. Buka faktur yang sudah diposting lalu klik **Items to Reconcile**. Daftar memuat baris faktur dan semua baris terbuka milik pelanggan tersebut. **Residual Amount** menunjukkan sisa nilai masing-masing.
+2. Pilih baris faktur dan kredit yang ingin digunakan, lalu klik **Actions → Reconcile**. Sistem memakai kredit tertua lebih dahulu hingga tagihan lunas. Kelebihan kredit tetap tersedia.
+3. Untuk melepas kredit, buka daftar tersebut, pilih baris kredit lalu klik **Actions → Unreconcile**. Semua pencocokan pada baris itu dilepas sehingga faktur kembali terutang.
+
+Anda juga bisa memakai nota kredit saat membayar. Klik **Register Payment** pada faktur dan tambahkan nota kredit ke **Documents**. Anda cukup membayar selisihnya. Jika nominalnya nol, **Pay** menyelesaikan pencocokan antardokumen tanpa membuat pembayaran.
+
+<a id="undo-payment"></a>
+### Membatalkan pembayaran
+
+Jika Anda keliru mencatat pembayaran, salah memasukkan nilai atau memilih faktur, buka pembayaran lewat tombol **Payments** pada faktur lalu klik **Undo Payment**. ERPForAll membalik jurnal pembayaran dan penghapusan selisih jika ada. Faktur kembali terutang dan status pembayaran berubah menjadi **Cancelled**. Catat pembayaran yang benar.
+
+Tombol tersebut akan memberi petunjuk jika Anda perlu melakukan langkah lain terlebih dahulu.
+
+* Jika pembayaran sudah cocok dengan transaksi bank, buka transaksi di **Bank Reconciliation** lalu klik **Undo Reconciliation**.
+* Jika pembayaran termasuk dalam kelompok yang sudah dikirim, buka kelompok itu lalu klik **Reset to Draft**.
+* Jika periode faktur sudah ditutup, minta manajer akuntansi menggeser tanggal penguncian.
+
+Pada jurnal pembayaran, **Reverse Entry** tidak tersedia karena pembalikan jurnal saja akan membuat faktur tetap berstatus lunas.
+
 <a id="credit-notes"></a>
 ## Menerbitkan Nota Kredit dan Pengembalian (Refund)
 
@@ -81,7 +105,7 @@ Setelah persetujuan, sistem memeriksa kembali sisa kuantitas dan nominal saat po
 ## Mencatat dan Melunasi Tagihan Pemasok
 
 1. Buka **Accounting → Vendors → Bills** lalu klik **New** (atau buat draf tagihan langsung dari Pesanan Pembelian—lihat [Pembelian dan Penerimaan Barang](buy-and-receive.md)).
-2. Pilih **Vendor**, masukkan **Bill Date** dan nomor **Reference** faktur pemasok, serta periksa **Journal** dan **Accounting Date**.
+2. Pilih **Vendor**, isi **Bill Date** dan **Vendor Invoice Number** sesuai dokumen pemasok, lalu periksa **Journal** dan **Accounting Date**.
 3. Tambahkan baris beban atau persediaan pada **Invoice Lines**, periksa pajak masukan dan totalnya, klik **Save**, lalu klik **Confirm** untuk memposting (menghasilkan nomor seperti `BILL/2026/11/0021`).
 4. Klik **Register Payment** saat melakukan pembayaran agar jurnal pengeluaran kas/bank tercatat dan status tagihan berubah menjadi **PAID**. Pembayaran ditujukan ke **Recipient Bank** yang tercantum pada tagihan. Anda dapat mengubahnya dalam dialog pembayaran. Jika beberapa tagihan dari pemasok yang sama mencantumkan rekening berbeda, sistem membuat satu pembayaran per rekening.
 
@@ -125,13 +149,15 @@ Pajak dalam mata uang perusahaan dihitung dan dibulatkan per baris. Mintalah kon
 ## Pembayaran Massal, Penagihan (Follow-Up), dan Entri Berulang
 
 * **Batch Payments** (**Customers → Batch Payments** / **Vendors → Batch Payments**): Mengelompokkan beberapa pembayaran dari jurnal yang sama ke satu slip setoran atau batch transfer bank agar satu baris rekening koran dapat merekonsiliasi banyak faktur sekaligus. Buka tiap pembayaran dan pilih kelompok pembayaran yang masih berupa draf pada **Batch Payment**. Pembayaran melalui **Register Payment** langsung berstatus **Reconciled** dengan fakturnya dan masih bisa dimasukkan ke kelompok sampai dicocokkan dengan bank. **Cancel** pada draf pembayaran juga mengeluarkannya dari kelompok draf. Klik **Validate** pada kelompok pembayaran, lalu pilih kelompok tersebut di **Match Payment Batch** pada transaksi bank.
-* **Follow-up Reports** (**Customers → Follow-up Reports**): Memantau piutang pelanggan jatuh tempo berdasarkan tingkat penagihan (**Configuration → Follow-up Levels**) agar tim keuangan dapat menindaklanjuti secara sistematis.
+* Buka **Customers → Refresh Follow-ups**, pilih perusahaan untuk memperbarui **Follow-up Reports** dan menambahkan pelanggan dengan saldo jatuh tempo bersih. **As of** menampilkan tanggal kerja setempat saat pembaruan. Pembayaran dan kredit terbuka mengurangi saldo jatuh tempo lebih dahulu. Laporan mencakup seluruh kontak pelanggan. **Overdue Documents** merinci baris jatuh tempo sebelum pengurangan kredit.
+* Hubungi pelanggan lalu pilih **Log Reminder** untuk mencatat pengingat tanpa mengirim email atau SMS. **Refresh Overdue** memperbarui satu laporan tanpa menghapus riwayat. Pelanggan muncul kembali di daftar tindakan pada **Next Reminder** (bawaan tujuh hari) atau lebih awal jika naik ke tingkat berikutnya sesuai **Configuration → Follow-up Levels**.
 * **Recurring & Deferred Entries** (**Accounting → More → Accounting → Recurring & Deferred**): Mengotomatisasi pengakuan pendapatan berkala, amortisasi biaya dibayar di muka, atau jadwal jurnal berulang bulanan.
 
 <a id="troubleshooting"></a>
 ## Mengatasi Kendala Posting AR/AP
 
 * **Bill Date Masih Kosong**: Tagihan pemasok wajib memiliki **Bill Date** sebelum diposting (terutama draf yang dibuat otomatis dari Pesanan Pembelian). Isi **Bill Date** pada header terlebih dahulu sebelum mengklik **Confirm**.
+* **Vendor Invoice Number Already Booked**. Jika pemasok yang sama sudah memiliki tagihan terposting dengan nomor itu, **Confirm** menolak tagihan dan menyebut dokumen sebelumnya. Koreksi nomor atau batalkan draf yang terduplikasi. Untuk mengganti tagihan terposting, lakukan **Full Refund** terlebih dahulu. Jika satu faktur mencakup beberapa pesanan, tambahkan nomor pesanan pada nomor faktur, misalnya `INV-0912 / PO00012`. Sistem tidak memeriksa tagihan tanpa nomor.
 * **Tagihan dari Bulan Terkunci**: Jika **Hard Lock Date** menolak tagihan yang terlambat, biarkan **Bill Date** apa adanya, pindahkan **Accounting Date** ke bulan terbuka, lalu klik **Confirm** lagi.
 * **Koreksi Dokumen Terposting**: Faktur dan tagihan yang sudah diposting bersifat permanen demi integritas audit. Gunakan **Credit Note** / **Refund** untuk membalik kesalahan alih-alih menghapus dokumen terposting.
-* **Faktur Masih Terbuka Setelah Pembayaran**: Pastikan pembayaran diposting ke akun piutang/utang yang mengaktifkan rekonsiliasi, lalu buka tombol pintar **Payments** untuk memverifikasi pencocokannya.
+* **Faktur masih terbuka setelah pembayaran**. Buka faktur, klik **Items to Reconcile**, pilih baris faktur dan pembayaran, lalu klik **Actions → Reconcile**. Jika pembayaran tidak muncul, periksa apakah pembukuan memakai pelanggan atau akun lain.

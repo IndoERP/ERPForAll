@@ -94,7 +94,7 @@ If received goods are damaged or rejected after validation:
 * **Receipt Cancelled by Mistake**: Click **Create Receipt** on the confirmed order to receive the goods that are neither received nor on an open receipt. After **Cancel** and **Set to Draft**, confirming the order again creates a new receipt.
 * **Vendor's Order Number**: Enter it in **Vendor Reference**, also after the order was confirmed.
 * **One Line Billed Too High**: The other lines can still be billed with **Bill Remaining**. Correct the draft bill, or use **Credit Note** on the posted one, for the units above the receipt.
-* **One Vendor Invoice for Several Orders**: Create a bill from each order, enter the same vendor invoice number on each, and add the other bills to the **Register Payment** dialog of one of them.
+* **One Vendor Invoice for Several Orders**: Create a bill from each order, append its order number to the **Vendor Invoice Number** (for example, `INV-0912 / PO00012`), and add the other bills to the **Register Payment** dialog of one of them.
 * **Short-Receipt Billing**: When **Received Quantities** control is enabled, ERPForAll bills only the quantities actually validated on warehouse receipts. Validate pending backorders before billing the remainder.
 
 For a complete worked walkthrough from Blanket Agreement and Alternative RFQs through backorders, 3-way billing, payment, and returns, see [Purchasing Full-Cycle Example: Procure-to-Pay End-to-End](purchasing-full-cycle-example.md).
