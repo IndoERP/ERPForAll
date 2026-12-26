@@ -497,7 +497,8 @@ fn a_new_payment_takes_the_currency_and_method_of_its_journal_and_direction() {
 
 async fn form_body() {
     let (db, orm) = install().await;
-    let (mut tx, r) = rupiah_books(&orm, &[(d(2024, 1, 1), "16000")]).await;
+    let policy = policy_orm(&db, &orm).await;
+    let (mut tx, r) = rupiah_books(&policy, &[(d(2024, 1, 1), "16000")]).await;
     let company = r.books.company;
     let idr = xml_id(&mut tx, "base", "IDR").await;
     let (rupiah, _) = bank_journal(&mut tx, company, "BNK4").await;
@@ -586,6 +587,7 @@ async fn form_body() {
     assert_eq!(added.shown(), shows(idr, rupiah, first));
     assert_eq!(added.values["partner_type"], Value::str("customer"));
     tx.rollback().await.unwrap();
+    drop(policy);
     drop(orm);
     db.cleanup().await.unwrap();
 }
@@ -954,8 +956,16 @@ async fn register(
 
 /// The message of a refused `method` of `records`, which changes nothing.
 async fn refusal(records: &Records, tx: &mut Transaction, method: &'static str) -> String {
+    try_call(records, tx, method)
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned()
+}
+
+async fn reverse_refusal(records: &Records, tx: &mut Transaction) -> String {
     let records = records.clone();
-    tx.savepoint(async move |tx| records.call::<(), Value>(tx, method, ()).await)
+    tx.savepoint(async move |tx| records.call::<(), Value>(tx, "action_reverse", ()).await)
         .await
         .unwrap_err()
         .message()
@@ -1075,7 +1085,7 @@ async fn undo_body() {
 
     // the entry alone cannot be reversed: the invoice would stay paid
     let number = string(&paid, &mut tx, "name").await;
-    let error = refusal(&entry, &mut tx, "action_reverse").await;
+    let error = reverse_refusal(&entry, &mut tx).await;
     assert!(
         error.contains(&number) && error.contains("Undo Payment"),
         "{error}"
@@ -1134,7 +1144,7 @@ async fn undo_body() {
         .unwrap()[0]
         .get(0);
     for id in [entry.ids()[0], again] {
-        let error = refusal(&entry.browse([id]).unwrap(), &mut tx, "action_reverse").await;
+        let error = reverse_refusal(&entry.browse([id]).unwrap(), &mut tx).await;
         assert!(error.contains("was undone"), "{error}");
     }
 
