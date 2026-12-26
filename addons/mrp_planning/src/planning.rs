@@ -49,15 +49,16 @@ const MISSING_WEEKS: &str = "SELECT r.product_id,w.day::date AS day FROM mrp_sup
 const INSERT_PROPOSAL: &str = "INSERT INTO mrp_supply_proposal(plan_id,company_id,product_id,need_date,start_date,quantity,sourcing,source,source_model,source_record,bom_id,vendor_id,state,create_uid,write_uid,create_date,write_date)
                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'proposed',$13,$13,now() AT TIME ZONE 'UTC',now() AT TIME ZONE 'UTC') RETURNING id";
 
+// A proposal that waited beyond its start is approved with today's dates.
 const CURRENT_PROPOSAL: &str =
-    "SELECT pr.product_id,pr.need_date,pr.start_date,pr.quantity,pr.bom_id,pr.vendor_id,pr.state,
+    "SELECT pr.product_id,greatest(pr.need_date,$4::date),greatest(pr.start_date,$4::date),pr.quantity,pr.bom_id,pr.vendor_id,pr.state,
                 pr.production_id,pr.purchase_id,pr.source_model,pr.source_record,pr.source,
-                (pr.start_date::timestamp AT TIME ZONE c.tz) AT TIME ZONE 'UTC',
-                (pr.need_date::timestamp AT TIME ZONE c.tz) AT TIME ZONE 'UTC'
+                (greatest(pr.start_date,$4::date)::timestamp AT TIME ZONE c.tz) AT TIME ZONE 'UTC',
+                (greatest(pr.need_date,$4::date)::timestamp AT TIME ZONE c.tz) AT TIME ZONE 'UTC'
             FROM mrp_supply_proposal pr JOIN res_company c ON c.id=pr.company_id
             WHERE pr.id=$1 AND pr.plan_id=$2 AND pr.company_id=$3 FOR UPDATE OF pr";
 
-const LINK_SUPPLY: &str = "UPDATE mrp_supply_proposal SET state='approved',production_id=$2,purchase_id=$3,write_uid=$4,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1";
+const LINK_SUPPLY: &str = "UPDATE mrp_supply_proposal SET state='approved',production_id=$2,purchase_id=$3,need_date=$5,start_date=$6,write_uid=$4,write_date=now() AT TIME ZONE 'UTC' WHERE id=$1";
 
 pub(super) struct Scope {
     pub plan: i64,
@@ -173,7 +174,10 @@ pub(super) async fn inputs(
     selected: Option<&[Product]>,
 ) -> Result<Inputs> {
     tx.flush().await?;
-    let mut x = Inputs::default();
+    let mut x = Inputs {
+        today: s.today.days(),
+        ..Inputs::default()
+    };
     let mut access = Visibility::new();
     // A grid read does not generate suggestions or require sourcing parameters.
     let rules = if selected.is_some() {
@@ -755,7 +759,7 @@ async fn accept_proposal(
         };
         let s = scope(this.env(), tx, plan_id).await?;
         let env = scoped(this.env(), s.company)?;
-        let rows=tx.query(CURRENT_PROPOSAL,&[&id,&s.plan,&s.company]).await?;
+        let rows=tx.query(CURRENT_PROPOSAL,&[&id,&s.plan,&s.company,&s.today]).await?;
         let r = rows.first().ok_or_else(|| {
             Error::missing("This suggestion has been recalculated. Open the latest plan.")
         })?;
@@ -845,8 +849,8 @@ async fn accept_proposal(
         };
         let production = (model == "mrp.production").then_some(document);
         let purchase = (model == "purchase.order").then_some(document);
-        tx.execute(LINK_SUPPLY,&[&id,&production,&purchase,&env.uid()]).await?;
-        tx.invalidate_records(this.as_records(), Some(&["production_id", "purchase_id"])).await?;
+        tx.execute(LINK_SUPPLY,&[&id,&production,&purchase,&env.uid(),&day,&start]).await?;
+        tx.invalidate_records(this.as_records(), Some(&["production_id", "purchase_id", "need_date", "start_date"])).await?;
         this.as_records().modified_external(tx, &["state"]).await?;
         crate::projection::invalidate(tx).await?;
         Ok(open_form("Approved Supply", model, document))
