@@ -1729,8 +1729,8 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     ),
     (
         "account/invoice/sync.rs::sync",
-        1,
-        "corrects a generated tax item of the draft document being rebuilt when that tax has, or just lost, an exchange rate of its own, because the item write refuses the rate fields from every other caller; each way into the sync checked the caller's write right on the document before (writing its header, adding or writing its items, posting, the two journal previews); amounts, rate, base, currency and partner are calculated by the server from the document and the stored rates, and nothing is returned",
+        2,
+        "creates separate vendor tax items for opted-in inventory taxes with a system-owned reference to the product line that generated each one, and corrects a generated tax item of the draft document being rebuilt when that tax has, or just lost, an exchange rate of its own, because item writes refuse the protected source and rate fields from every other caller; each way into the sync checked the caller's write right on the document before (writing its header, adding or writing its items, posting, the two journal previews); amounts, rate, base, currency and partner are calculated by the server from the document and the stored rates, and nothing is returned",
     ),
     (
         "account/invoice/sync/tax_rate.rs::book",
@@ -2500,7 +2500,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "purchase/line.rs::sync_lines",
         1,
-        "after the base create or write of the caller's own lines (create and write access checked by then), reads those lines' product, quantity, unit, price, discount, taxes and currency, the definitions of the taxes linked to them (kept in the order's company by `check_company`; a tax is named only in a refusal of a tax kind the computation lacks), the currency rounding, the Product Unit precision and the product's unit, and writes only the four computed amount fields of those same lines before `sync_orders`; the amount fields are read-only to every caller, and nothing read leaves the function",
+        "after the base create or write of the caller's own lines (create and write access checked by then), reads those lines' product, quantity, unit, price, discount, taxes and currency, the definitions of the taxes linked to them (kept in the order's company by `check_company`; a tax is named only in a refusal of a tax kind the computation lacks), the currency rounding, the Product Unit precision and the product's unit, and writes only the computed amounts including the inventory tax and the product-unit quantities of those same lines before `sync_orders`; the amount fields are read-only to every caller, and nothing read leaves the function",
     ),
     (
         "purchase/line.rs::sync_orders",
