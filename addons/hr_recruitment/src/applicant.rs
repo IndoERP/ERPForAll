@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use super::*;
 
-#[model(name="hr.applicant",description="Applicant",inherit=[MailThread, UtmMixin], order="id desc",
+#[model(name="hr.applicant",description="Applicant",inherit=[MailThread, MailActivityMixin, UtmMixin], order="id desc",
 company_access=direct(field="company_id",branch="exact",empty="deny"),check_company_auto=true,
 constraints=[("_cv_input", "CHECK (cv IS NULL)", "A submitted CV must be stored as a private attachment."),("_hire_link","CHECK ((state='hired') = (employee_id IS NOT NULL))","A hired applicant must have exactly one employee.")])]
 pub struct Applicant {

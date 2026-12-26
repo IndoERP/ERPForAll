@@ -1063,6 +1063,7 @@ fn form_intake_and_assigned_interview_have_distinct_access() {
         assert!(shown.contains("Interview on Monday."), "{shown}");
         assert!(!shown.contains("terms.txt"), "{shown}");
         assert!(!shown.contains("higher salary"), "{shown}");
+        assert!(!shown.contains("Discuss the salary"), "{shown}");
         tx.rollback().await.unwrap();
     });
 }

@@ -56,3 +56,4 @@ struct HireWrite(Option<i64>);
 erp_sdk::model_ref!(pub UtmMixin = "utm.mixin");
 erp_sdk::model_ref!(pub Job = "hr.job");
 erp_sdk::model_ref!(pub MailThread = "mail.thread");
+erp_sdk::model_ref!(pub MailActivityMixin = "mail.activity.mixin");
