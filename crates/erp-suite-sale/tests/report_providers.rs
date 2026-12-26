@@ -256,8 +256,7 @@ async fn sale_order(
                     RawVals::new()
                         .set_cell("product_id", Cell::Id(product))
                         .set_cell("product_uom_qty", Cell::Decimal(dec(qty)))
-                        .set_cell("price_unit", Cell::Decimal(dec("100")))
-                        .set_cell("purchase_price", Cell::Decimal(dec("60"))),
+                        .set_cell("price_unit", Cell::Decimal(dec("100"))),
                 )],
             ),
     )
@@ -378,7 +377,13 @@ async fn setup() -> Fixture {
     let azure = create(&mut tx, company, "res.partner", partner("Azure")).await;
     let birch = create(&mut tx, company, "res.partner", partner("Birch")).await;
     let vendor = create(&mut tx, company, "res.partner", partner("Cedar Supply")).await;
-    let desk = create(&mut tx, company, "product.product", partner("Report Desk")).await;
+    let desk = create(
+        &mut tx,
+        company,
+        "product.product",
+        partner("Report Desk").set_cell("standard_price", Cell::Decimal(dec("60"))),
+    )
+    .await;
     let bolt = create(&mut tx, company, "product.product", partner("Report Bolt")).await;
 
     let o_own = sale_order(&mut tx, company, azure, Some(seller), desk, "2").await;
@@ -708,6 +713,12 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
             .modified_external(&mut tx, &["currency_rate"])
             .await
             .unwrap();
+        let order = tx.env().records("sale.order").unwrap().browse([f.o_own]).unwrap();
+        let line = order.related(&mut tx, "order_line").await.unwrap();
+        assert_eq!(
+            line.cell(&mut tx, "purchase_price").await.unwrap(),
+            Cell::Decimal(dec("48"))
+        );
         let dated_rate = create(
             &mut tx,
             f.company,
@@ -764,8 +775,9 @@ fn sales_and_purchase_convert_foreign_orders_at_their_recorded_rates() {
         let fx = ends_with(&detail, &order_suffix("sale.order", f.o_own)).unwrap();
         let (product_opts, products) = march(&f, &env, &mut tx, f.sales_by_product).await;
         let desk = ends_with(&products, &product_suffix("CONFIRMED", f.desk)).unwrap();
-        // 200 and 80 at 0.80, next to 300 and 120 in the company currency
-        for (col, expected) in [("untaxed", "550"), ("margin", "220")] {
+        // The two desks cost 60 each in company currency, hence 48 each in the order.
+        // Sales of 200 and margin of 104 at 0.80, next to 300 and 120 in company currency.
+        for (col, expected) in [("untaxed", "550"), ("margin", "250")] {
             assert_eq!(amount(&desk, column(&product_opts, col)), dec(expected));
             assert_eq!(
                 amount(top.last().unwrap(), column(&opts, col)),
@@ -862,11 +874,16 @@ fn an_order_is_reported_at_every_digit_of_its_exchange_rate() {
         )
         .await
         .unwrap();
+        // Recompute the rate for the order day in the new currency. The external change
+        // notification accepts scalar fields only.
+        tx.invalidate_model("sale.order", Some(&["currency_id"]))
+            .await
+            .unwrap();
         let env = tx.env().with_company(f.company).unwrap();
         let orders = env.records("sale.order").unwrap();
         let order = orders.browse([f.o_own]).unwrap();
         order
-            .modified_external(&mut tx, &["currency_id"])
+            .modified_external(&mut tx, &["date_order"])
             .await
             .unwrap();
         assert_eq!(
@@ -1295,22 +1312,17 @@ fn quantities_in_several_units_add_up_in_the_unit_of_the_product() {
             )
             .await
             .unwrap();
-        cartons
-            .write(
-                &mut tx,
-                RawVals::new().set_cell("qty_received", Cell::Decimal(Decimal::ONE)),
-            )
-            .await
-            .unwrap();
+        // This fixture installs neither warehouse receipts nor their stock moves.
+        // Seed the quantities supplied by the receipt and bill together.
         tx.flush().await.unwrap();
         tx.execute(
-            "UPDATE purchase_order_line SET qty_invoiced = 1 WHERE id = $1",
+            "UPDATE purchase_order_line SET qty_received = 1, qty_invoiced = 1 WHERE id = $1",
             &[&cartons.ids()[0]],
         )
         .await
         .unwrap();
         cartons
-            .modified_external(&mut tx, &["qty_invoiced"])
+            .modified_external(&mut tx, &["qty_received", "qty_invoiced"])
             .await
             .unwrap();
 
