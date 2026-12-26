@@ -35,12 +35,13 @@ pub fn compute_global_discount(untaxed_amount: Decimal, percent: Decimal) -> Res
 /// prices, and the price of a discount line, it contains the taxes that are included in prices.
 /// A picked package counts component by component, as it is taxed. A fixed tax per unit is left out
 /// of the set: a lower price does not lower it. `goods_only` leaves out the lines that lower the
-/// price of the order.
+/// price of the order; `lines` counts only these lines.
 pub(crate) async fn price_by_taxes(
     tx: &mut Transaction,
     order_id: i64,
     increment: &Increment,
     goods_only: bool,
+    lines: Option<&[i64]>,
 ) -> Result<BTreeMap<Vec<i64>, Decimal>> {
     let failed = |e| Error::db("Reading the prices to discount failed.").with_source(e);
     let rows = tx
@@ -54,8 +55,9 @@ pub(crate) async fn price_by_taxes(
              FROM sale_order_line l \
              WHERE l.order_id = $1 AND l.display_type IS NULL \
                AND NOT COALESCE(l.is_downpayment, false) \
-               AND (l.price_unit > 0 OR NOT $2) ORDER BY l.id",
-            &[&order_id, &goods_only],
+               AND (l.price_unit > 0 OR NOT $2) \
+               AND ($3::int8[] IS NULL OR l.id = ANY($3)) ORDER BY l.id",
+            &[&order_id, &goods_only, &lines],
         )
         .await?;
     let mut prices = BTreeMap::new();
@@ -297,7 +299,7 @@ impl SaleOrderDiscount {
                         let uom_id = default_unit_uom_id(tx).await?;
                         let mut new_lines = Vec::new();
                         let mut total_disc = Decimal::ZERO;
-                        for (taxes, base) in price_by_taxes(tx, order_id, inc, false).await? {
+                        for (taxes, base) in price_by_taxes(tx, order_id, inc, false, None).await? {
                             if base <= Decimal::ZERO {
                                 continue;
                             }
