@@ -491,3 +491,93 @@ fn calendar_leave_masks_site_closures_for_personal_agendas_and_free_time() {
         tx.rollback().await.unwrap();
     });
 }
+
+async fn save(tx: &mut Transaction, draft: &Json, id: i64, revision: i64) -> Json {
+    call(
+        tx,
+        "save_meeting",
+        &[
+            ("payload", draft.to_string().into()),
+            ("event_id", id.into()),
+            ("revision", revision.into()),
+        ],
+    )
+    .await
+    .unwrap()
+}
+
+fn window(from: &str, to: &str, team: bool) -> [(&'static str, Value); 3] {
+    [
+        ("start", from.into()),
+        ("end", to.into()),
+        ("team", team.into()),
+    ]
+}
+
+#[test]
+fn a_monthly_meeting_keeps_its_length_at_month_end() {
+    common::run(|| async {
+        let (db, orm) = common::installed(&["calendar"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        common::ensure_admin(&mut setup, company).await;
+        let group = xid(&mut setup, "base", "group_user").await;
+        let org = create(
+            &mut setup,
+            "res.partner",
+            RawVals::new().set_cell("name", Cell::Str("Month end".into())),
+        )
+        .await;
+        let (owner, _) = user(&mut setup, "month-end-organizer", company, org, group).await;
+        setup.commit().await.unwrap();
+        drop(setup);
+        let orm = common::policy_orm(&db, &orm).await;
+        let mut tx = start(&orm, owner).await;
+        let mut draft = serde_json::json!({"name":"Month-end closing","key":"month-end-day","location":"","description":"","start":"2026-10-29 17:00:00","end":"2026-10-30 17:00:00","zone":"Asia/Jakarta","frequency":"monthly","count":4,"all_day":true,"private":false,"reminder":0,"attendees":[],"guests":[],"destination":"internal"});
+        assert_eq!(save(&mut tx, &draft, 0, 0).await["occurrences"], 4);
+        let range = window("2026-11-01 00:00:00", "2027-01-31 17:00:00", false);
+        let days = call(&mut tx, "agenda", &range).await.unwrap();
+        let days = days["meetings"].as_array().unwrap();
+        assert_eq!(days.len(), 3);
+        assert_eq!(days[0]["start"], "2026-11-29 17:00:00");
+        assert_eq!(days[0]["end"], "2026-11-30 17:00:00");
+
+        // 22:00 to 02:00 local time, across the last day of each month.
+        draft["key"] = serde_json::json!("month-end-night");
+        draft["name"] = serde_json::json!("Maintenance");
+        draft["start"] = serde_json::json!("2026-10-30 15:00:00");
+        draft["end"] = serde_json::json!("2026-10-30 19:00:00");
+        draft["all_day"] = serde_json::json!(false);
+        draft["count"] = serde_json::json!(5);
+        assert_eq!(save(&mut tx, &draft, 0, 0).await["occurrences"], 5);
+        let mut nights = Vec::new();
+        for (from, to) in [
+            ("2026-10-01 00:00:00", "2026-12-31 00:00:00"),
+            ("2026-12-31 00:00:00", "2027-03-31 00:00:00"),
+        ] {
+            let page = call(&mut tx, "agenda", &window(from, to, false))
+                .await
+                .unwrap();
+            for m in page["meetings"].as_array().unwrap() {
+                if m["name"] == "Maintenance" {
+                    nights.push((
+                        m["start"].as_str().unwrap().to_owned(),
+                        m["end"].as_str().unwrap().to_owned(),
+                    ));
+                }
+            }
+        }
+        let expected = [
+            ("2026-10-30 15:00:00", "2026-10-30 19:00:00"),
+            ("2026-11-30 15:00:00", "2026-11-30 19:00:00"),
+            ("2026-12-30 15:00:00", "2026-12-30 19:00:00"),
+            ("2027-01-30 15:00:00", "2027-01-30 19:00:00"),
+            ("2027-02-28 15:00:00", "2027-02-28 19:00:00"),
+        ]
+        .map(|(a, b)| (a.to_owned(), b.to_owned()));
+        assert_eq!(nights, expected);
+        tx.rollback().await.unwrap();
+    });
+}
