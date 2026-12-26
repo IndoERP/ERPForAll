@@ -667,10 +667,13 @@ test("A waiter serves on a colleague's shift but leaves the payment to her", asy
 
 test("Open checks go to the next shift, and the kitchen keeps seeing them", async () => {
   const room = await diningRoom({
-    "pos.session/handover_shifts_v1": () => [{ id: 32, name: "Shift Sore", cashier: "Budi", starts_at: "2026-11-29 08:00:00" }],
+    "pos.session/handover_shifts_v1": () => [
+      { id: 32, name: "Shift Sore", cashier: "Budi", starts_at: "2026-11-29 08:00:00" },
+      { id: 33, name: "Shift Malam", cashier: "Sari", starts_at: "2026-11-29 14:00:00" },
+    ],
     "pos.session/hand_over_checks_v1": body => {
-      expect(body).toMatchObject({ ids: [31], target_session_id: 32 });
-      room.checks[0]!["session_id"] = [32, "Shift Sore"];
+      expect(body).toMatchObject({ ids: [31], target_session_id: 33 });
+      room.checks[0]!["session_id"] = [33, "Shift Malam"];
       return 1;
     },
   });
@@ -680,6 +683,15 @@ test("Open checks go to the next shift, and the kitchen keeps seeing them", asyn
   await room.start();
   await room.press("Hand over checks");
   expect(room.host.querySelector("option")?.textContent).toBe("Shift Sore · Budi · 2026-11-29 15:00");
+  // The floor redraws itself every few seconds. The chosen shift must survive that.
+  const nextShift = () => room.host.querySelector<HTMLSelectElement>('select[aria-label="Next shift"]')!;
+  const chosen = nextShift();
+  chosen.focus();
+  chosen.value = "33"; chosen.dispatchEvent(new Event("change"));
+  chosen.blur();
+  await room.refresh();
+  expect(nextShift()).not.toBe(chosen);
+  expect(nextShift().value).toBe("33");
   room.button("Hand over", room.host.querySelector(".pos-alert")!).click();
   await room.flush();
   expect(room.host.textContent).toContain("Checks handed over: 1.");
