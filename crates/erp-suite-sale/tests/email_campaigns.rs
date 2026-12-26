@@ -79,14 +79,24 @@ struct World {
 }
 
 fn system(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
+    let linked = [
+        &erp_addon_base::ADDON,
+        &erp_addon_web::ADDON,
+        &erp_addon_mail::ADDON,
+        &erp_addon_utm::ADDON,
+        &erp_addon_sales_team::ADDON,
+        &erp_addon_link_tracker::ADDON,
+        &erp_addon_mass_mailing::ADDON,
+    ];
+    let addons = std::env::var_os("ERP_TEST_ADDONS_ROOT")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons"))
+        .canonicalize()
+        .unwrap();
     let mut index = AddonIndex::new(true);
-    index.add_dev_path(
-        std::env::var_os("ERP_TEST_ADDONS_ROOT")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../addons"))
-            .canonicalize()
-            .unwrap(),
-    );
+    for addon in linked {
+        index.add_dev_path(addons.join(addon.name));
+    }
     let identities = index
         .discover_entries()
         .unwrap()
@@ -105,15 +115,7 @@ fn system(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
         .view_types(erp_addon_web::view_type_contributions())
         .require_core_tables(erp_security::auth::core_tables())
         .require_core_tables(erp_addon_base::partner_hierarchy::core_tables())
-        .code([
-            &erp_addon_base::ADDON,
-            &erp_addon_web::ADDON,
-            &erp_addon_mail::ADDON,
-            &erp_addon_utm::ADDON,
-            &erp_addon_sales_team::ADDON,
-            &erp_addon_link_tracker::ADDON,
-            &erp_addon_mass_mailing::ADDON,
-        ])
+        .code(linked)
         .build()
         .unwrap()
 }
