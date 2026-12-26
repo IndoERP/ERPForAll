@@ -215,9 +215,15 @@ fn an_included_tax_and_a_recoverable_tax_keep_separate_bases_through_partial_ret
     run(|| async {
         let (_db, b, mut tx) = Buyer::setup().await;
         let included = purchase_tax(&mut tx, &b, true).await;
-        included.write(&mut tx, RawVals::new()
-            .set_cell("price_include_override", text("tax_included"))
-            .set_cell("include_base_amount", Cell::Bool(true))).await.unwrap();
+        included
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("price_include_override", text("tax_included"))
+                    .set_cell("include_base_amount", Cell::Bool(true)),
+            )
+            .await
+            .unwrap();
         // The price includes the 11% inventory tax. The second tax is 5% of
         // the same net price, with a separate input tax account.
         let group = included.cell(&mut tx, "tax_group_id").await.unwrap();
@@ -235,47 +241,86 @@ fn an_included_tax_and_a_recoverable_tax_keep_separate_bases_through_partial_ret
                 .set_cell("country_id", country)
                 .set_cell("tax_group_id", group)
                 .set_cell("company_id", Cell::Id(b.f.company)),
-        ).await;
+        )
+        .await;
         let input = account(&mut tx, b.f.company, "130009", "asset_current").await;
         tax_accounts(&mut tx, &recoverable, input).await;
-        tx.env().records("product.product").unwrap().browse([b.f.item]).unwrap()
-            .write(&mut tx, RawVals::new().set_commands(
-                "supplier_taxes_id", [Command::link(RecId::from_real(recoverable.int().unwrap()).unwrap())]
-            )).await.unwrap();
+        tx.env()
+            .records("product.product")
+            .unwrap()
+            .browse([b.f.item])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_commands(
+                    "supplier_taxes_id",
+                    [Command::link(
+                        RecId::from_real(recoverable.int().unwrap()).unwrap(),
+                    )],
+                ),
+            )
+            .await
+            .unwrap();
 
         let (order, receipt) = b.f.buy(&mut tx, 8, 111_000, RawVals::new()).await;
         let line = order.related(&mut tx, "order_line").await.unwrap();
-        for (name, expected) in [("price_subtotal", 800_000), ("price_tax", 128_000),
-                                 ("price_inventory_tax", 88_000), ("price_total", 928_000)] {
-            assert_eq!(line.cell(&mut tx, name).await.unwrap(), Cell::Decimal(whole(expected)), "{name}");
+        for (name, expected) in [
+            ("price_subtotal", 800_000),
+            ("price_tax", 128_000),
+            ("price_inventory_tax", 88_000),
+            ("price_total", 928_000),
+        ] {
+            assert_eq!(
+                line.cell(&mut tx, name).await.unwrap(),
+                Cell::Decimal(whole(expected)),
+                "{name}"
+            );
         }
-        refused(&mut tx, &line, RawVals::new().set_cell("price_inventory_tax", Cell::Decimal(whole(128_000)))).await;
+        refused(
+            &mut tx,
+            &line,
+            RawVals::new().set_cell("price_inventory_tax", Cell::Decimal(whole(128_000))),
+        )
+        .await;
         let rest = b.receive(&mut tx, &receipt, 3).await;
         assert_eq!(b.last_receipt(&mut tx).await, whole(333_000));
-        rest.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        rest.call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
         assert_eq!(b.last_receipt(&mut tx).await, whole(555_000));
         let bill = b.bill(&mut tx, &order, 111_000).await;
-        b.balances(&mut tx, [
-            ("stock", b.stock, 888_000),
-            ("goods received", b.clearing, 0),
-            ("recoverable tax", input, 40_000),
-            ("tax expense", b.expense, 0),
-        ]).await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 888_000),
+                ("goods received", b.clearing, 0),
+                ("recoverable tax", input, 40_000),
+                ("tax expense", b.expense, 0),
+            ],
+        )
+        .await;
         b.give_back(&mut tx, &receipt, 2).await;
         b.credit(&mut tx, &bill, 2, 111_000).await;
-        b.balances(&mut tx, [
-            ("stock", b.stock, 666_000),
-            ("goods received", b.clearing, 0),
-            ("recoverable tax", input, 30_000),
-            ("tax expense", b.expense, 0),
-        ]).await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 666_000),
+                ("goods received", b.clearing, 0),
+                ("recoverable tax", input, 30_000),
+                ("tax expense", b.expense, 0),
+            ],
+        )
+        .await;
         // Both the company accrual and the purchase-currency evidence
         // retain the tax assigned to the stock, including its return sign.
-        let row = &tx.query(
-            "SELECT source_value, transaction_amount FROM stock_cost_distribution
+        let row = &tx
+            .query(
+                "SELECT source_value, transaction_amount FROM stock_cost_distribution
              WHERE company_id=$1 AND book_id=$2 AND purchase_line_id=$3 AND event='vendor_return'",
-            &[&b.f.company, &b.f.book, &line.int().unwrap()],
-        ).await.unwrap()[0];
+                &[&b.f.company, &b.f.book, &line.int().unwrap()],
+            )
+            .await
+            .unwrap()[0];
         assert_eq!(row.get::<_, Decimal>(0), whole(-222_000));
         assert_eq!(row.get::<_, Decimal>(1), whole(-222_000));
         b.settled(&mut tx, &bill).await;
@@ -291,19 +336,45 @@ fn upgrading_an_open_order_keeps_its_unmarked_tax_in_expense() {
         let line = order.related(&mut tx, "order_line").await.unwrap();
         // On an existing database the two optional columns start out NULL.
         tx.flush().await.unwrap();
-        tx.execute("UPDATE account_tax SET capitalize_stock_tax=NULL WHERE id=$1", &[&tax.int().unwrap()]).await.unwrap();
-        tx.execute("UPDATE purchase_order_line SET price_inventory_tax=NULL WHERE id=$1", &[&line.int().unwrap()]).await.unwrap();
-        tx.invalidate_model("account.tax", Some(&["capitalize_stock_tax"])).await.unwrap();
-        tx.invalidate_model("purchase.order.line", Some(&["price_inventory_tax"])).await.unwrap();
-        refused(&mut tx, &tax, RawVals::new().set_cell("capitalize_stock_tax", Cell::Bool(true))).await;
-        receipt.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        tx.execute(
+            "UPDATE account_tax SET capitalize_stock_tax=NULL WHERE id=$1",
+            &[&tax.int().unwrap()],
+        )
+        .await
+        .unwrap();
+        tx.execute(
+            "UPDATE purchase_order_line SET price_inventory_tax=NULL WHERE id=$1",
+            &[&line.int().unwrap()],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_model("account.tax", Some(&["capitalize_stock_tax"]))
+            .await
+            .unwrap();
+        tx.invalidate_model("purchase.order.line", Some(&["price_inventory_tax"]))
+            .await
+            .unwrap();
+        refused(
+            &mut tx,
+            &tax,
+            RawVals::new().set_cell("capitalize_stock_tax", Cell::Bool(true)),
+        )
+        .await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
         let bill = b.bill(&mut tx, &order, UNIT_PRICE).await;
-        b.balances(&mut tx, [
-            ("stock", b.stock, 800_000),
-            ("goods received", b.clearing, 0),
-            ("tax expense", b.expense, 88_000),
-            ("cost of sales", b.cost, 0),
-        ]).await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 800_000),
+                ("goods received", b.clearing, 0),
+                ("tax expense", b.expense, 88_000),
+                ("cost of sales", b.cost, 0),
+            ],
+        )
+        .await;
         let hint = b.settled(&mut tx, &bill).await;
         assert!(hint.contains("landed cost"), "{hint}");
     });
