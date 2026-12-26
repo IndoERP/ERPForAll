@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Approved current-year values from native slips and verified migrated payroll history.
-use super::{Row, id, money, text_of};
+use super::{Row, id, money, month_end, text_of};
 use erp_sdk::{Load, prelude::*};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -127,7 +127,8 @@ pub(crate) async fn load(
         Domain::condition("company_id", Operator::Eq, company)?,
         Domain::condition("employee_id", Operator::In, employees.to_vec())?,
         Domain::condition("date_to", Operator::Ge, start.to_string())?,
-        Domain::condition("date_to", Operator::Le, period.to_string())?,
+        // Everything approved for the month counts, also a slip that ends after this batch.
+        Domain::condition("date_to", Operator::Le, month_end(period)?.to_string())?,
     ]);
     let mut priors = BTreeMap::<i64, Prior>::new();
     let hist = "hr.payroll.history.slip";
