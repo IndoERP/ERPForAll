@@ -151,6 +151,53 @@ pub(crate) async fn prepare_write(
     targets_readable(records, tx, vals).await?;
     Ok(true)
 }
+/// Recorded amounts are in the company currency and nothing converts them, so the first journal
+/// item of a company or of one of its branches (they follow its currency) fixes the currency.
+pub(crate) async fn check_currency(
+    records: &Records,
+    tx: &mut Transaction,
+    vals: &RawVals,
+) -> Result<()> {
+    let Some(value) = vals.get("currency_id") else {
+        return Ok(());
+    };
+    let wanted = match value {
+        Cell::Id(id) => Some(*id),
+        Cell::Int(id) => Some(i64::from(*id)),
+        _ => None,
+    };
+    let current = records.cells(tx, "currency_id").await?;
+    let changed: Vec<i64> = records
+        .ids()
+        .into_iter()
+        .zip(&current)
+        .filter(|(_, now)| !matches!(now, Cell::Id(id) if Some(*id) == wanted))
+        .map(|(id, _)| id)
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT c.name FROM res_company c WHERE c.id = ANY($1::int8[]) AND EXISTS ( \
+                 SELECT 1 FROM res_company b JOIN account_move_line l ON l.company_id = b.id \
+                 WHERE b.id = c.id OR b.parent_path LIKE c.parent_path || '%') \
+             ORDER BY c.id LIMIT 1",
+            &[&changed],
+        )
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(());
+    };
+    let name: String = row.try_get(0).map_err(|e| Error::db(e.to_string()))?;
+    Err(Error::validation(format!(
+        "{name} already has journal entries, drafts included, and their amounts are in its \
+         current currency, so the currency can no longer change. Record business in another \
+         currency on the documents themselves; for books in another currency, create a new company."
+    ))
+    .with_fields(["currency_id"]))
+}
 /// Called by account's existing company create override before the first mutation.
 pub(crate) async fn prepare_create(
     records: &Records,

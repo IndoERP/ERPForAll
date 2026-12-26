@@ -858,3 +858,89 @@ async fn line_commands_convert_at_the_entry_date() {
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
+
+/// The stored amounts are never converted, so the first journal item fixes the currency of its
+/// company and of the companies above it.
+#[tokio::test]
+async fn the_first_journal_item_fixes_the_company_currency() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx).await;
+    let companies = tx.env().records("res.company").unwrap();
+    let branch = companies
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", text("Branch"))
+                    .set_cell("parent_id", Cell::Id(b.company)),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let company = companies.browse([b.company]).unwrap();
+    let to = |currency: i64| RawVals::new().set_cell("currency_id", Cell::Id(currency));
+    async fn currencies(tx: &mut Transaction) -> Vec<(String, i64)> {
+        tx.flush().await.unwrap();
+        tx.query(
+            "SELECT name, currency_id::int8 FROM res_company \
+             WHERE name IN ('Foreign', 'Branch') ORDER BY id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+    }
+
+    // without entries the choice is still open, and the branch follows
+    try_write(&company, &mut tx, to(b.eur)).await.unwrap();
+    assert_eq!(
+        currencies(&mut tx).await,
+        [("Foreign".to_owned(), b.eur), ("Branch".to_owned(), b.eur)]
+    );
+    try_write(&company, &mut tx, to(b.usd)).await.unwrap();
+
+    // a draft of the branch is enough for its root
+    let draft = moves(&tx, branch)
+        .create(
+            &mut tx,
+            vec![entry(
+                &b,
+                day(2026, 6, 15),
+                vec![
+                    line(b.bank, b.usd, &[("debit", "1000")]),
+                    line(b.income, b.usd, &[("credit", "1000")]),
+                ],
+            )],
+        )
+        .await
+        .unwrap();
+    let error = try_write(&company, &mut tx, to(b.eur)).await.unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation, "{error}");
+    assert!(
+        error
+            .message()
+            .contains("Foreign already has journal entries, drafts included"),
+        "{error}"
+    );
+    assert_eq!(
+        currencies(&mut tx).await,
+        [("Foreign".to_owned(), b.usd), ("Branch".to_owned(), b.usd)]
+    );
+    // a form that sends the same currency again changes nothing
+    try_write(
+        &company,
+        &mut tx,
+        to(b.usd).set_cell("name", text("Foreign")),
+    )
+    .await
+    .unwrap();
+    // without the draft the company is free again
+    draft.unlink(&mut tx).await.unwrap();
+    try_write(&company, &mut tx, to(b.eur)).await.unwrap();
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}

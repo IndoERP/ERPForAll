@@ -241,6 +241,10 @@ company-management permissions apply; accounting-manager membership alone grants
 writes check company scope before reading target details. Existing fiscal-year settings and lock-date policy remain
 separate; the form does not offer a generic lock-date editor.
 
+The company currency is fixed by the first journal item: a write of another `currency_id` is refused when the
+company or one of its branches has an `account.move.line`, drafts included, because recorded amounts are in the
+company currency and nothing converts them (`company/validation.rs`, `check_currency`).
+
 <a id="company-installation-and-upgrade"></a>
 ### Installation and upgrade
 
