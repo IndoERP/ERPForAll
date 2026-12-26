@@ -2320,6 +2320,7 @@ dependencies = [
  "erp-addon-stock_account",
  "erp-addon-stock_delivery",
  "erp-addon-stock_dropshipping",
+ "erp-addon-stock_fleet",
  "erp-addon-stock_landed_costs",
  "erp-addon-stock_sms",
  "erp-addon-uom",

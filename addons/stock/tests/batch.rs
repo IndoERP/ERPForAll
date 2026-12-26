@@ -143,6 +143,7 @@ async fn fixture() -> Fixture {
         &erp_addon_uom::ADDON,
         &erp_addon_product::ADDON,
         &erp_addon_stock::ADDON,
+        &erp_addon_stock_fleet::ADDON,
         &erp_addon_reporting::ADDON,
         &ADDON,
     ])
@@ -594,6 +595,62 @@ async fn transfers_join_a_batch_only_when_they_fit() {
         assert_eq!(error.kind(), ErrorKind::Validation, "{error:?}");
     }
     assert_eq!(batch_row(&mut tx, batch).await.0, "draft");
+}
+
+/// The load follows the vehicle that is chosen, also in the same save, and follows the next one.
+#[tokio::test]
+async fn a_chosen_vehicle_shows_its_own_load() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let template = f
+        .env(&tx)
+        .records("product.product")
+        .unwrap()
+        .browse([f.p])
+        .unwrap()
+        .related(&mut tx, "product_tmpl_id")
+        .await
+        .unwrap();
+    template
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("weight", Cell::Decimal(dec("125"))),
+        )
+        .await
+        .unwrap();
+    let receipt = f.transfer(&mut tx, true, "10").await;
+    let batch = f.batch(&mut tx).await.unwrap();
+    f.add(&mut tx, batch, &[receipt]).await.unwrap();
+    tx.commit().await.unwrap();
+    for (name, capacity, load) in [("Van 01", "1000", "125"), ("Truck 02", "5000", "25")] {
+        let vehicle = create(
+            &mut tx,
+            "fleet.vehicle",
+            RawVals::new()
+                .set_cell("name", text(name))
+                .set_cell("company_id", Cell::Id(f.company))
+                .set_cell("max_weight", Cell::Decimal(dec(capacity))),
+        )
+        .await;
+        f.batches(&tx, batch)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("vehicle_id", Cell::Id(vehicle)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let row = tx
+            .query(
+                "SELECT dispatch_weight, weight_utilization FROM stock_picking_batch WHERE id = $1",
+                &[&batch],
+            )
+            .await
+            .unwrap()
+            .remove(0);
+        assert_eq!(row.get::<_, Decimal>(0), dec("1250"), "{name}");
+        assert_eq!(row.get::<_, Decimal>(1), dec(load), "{name}");
+    }
 }
 
 /// Confirm refuses an empty batch, confirms the draft transfers and starts the batch; a draft
