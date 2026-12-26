@@ -294,7 +294,7 @@
             <group>
               <field name="amendment_type" readonly="state in ('approved', 'cancelled')"/>
               <field name="budget_id" readonly="state in ('approved', 'cancelled')"/>
-              <field name="target_budget_id" readonly="state in ('approved', 'cancelled')" invisible="amendment_type != 'carryforward'"/>
+              <field name="target_budget_id" domain="[('id', '!=', budget_id), ('state', 'in', ['draft', 'confirm', 'validate'])]" readonly="state in ('approved', 'cancelled')" invisible="amendment_type != 'carryforward'"/>
               <field name="date" readonly="state in ('approved', 'cancelled')"/>
             </group>
             <group>

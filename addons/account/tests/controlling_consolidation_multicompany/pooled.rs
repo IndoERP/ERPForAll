@@ -280,6 +280,22 @@ async fn group_members_share_one_limit_and_carry_the_same_scope_into_the_next_ye
         )
         .await
         .unwrap();
+    let cancelled = budget(&mut tx, company, 2027).await;
+    cancelled.call::<_, ()>(&mut tx, "action_budget_cancel", ()).await.unwrap();
+    let closed = budget(&mut tx, company, 2027).await;
+    closed.call::<_, ()>(&mut tx, "action_budget_validate", ()).await.unwrap();
+    closed.call::<_, ()>(&mut tx, "action_budget_done", ()).await.unwrap();
+    let revenue = budget(&mut tx, company, 2027).await;
+    revenue.write(&mut tx, RawVals::new().set_cell("budget_type", Cell::Str("revenue".into()))).await.unwrap();
+    let earlier = budget(&mut tx, company, 2025).await;
+    for wrong in [cancelled, closed, revenue, earlier] {
+        let denied = tx.savepoint(async |tx| {
+            carry.write(tx, RawVals::new().set_cell("target_budget_id", Cell::Id(wrong.ids()[0]))).await?;
+            carry.call::<_, ()>(tx, "action_approve", ()).await
+        }).await.unwrap_err();
+        assert!(denied.message().contains("later budget"), "{denied}");
+        assert_eq!(line.cell(&mut tx, "available_amount").await.unwrap(), Cell::Decimal(dec("15")));
+    }
     carry
         .call::<_, ()>(&mut tx, "action_approve", ())
         .await
@@ -300,6 +316,13 @@ async fn group_members_share_one_limit_and_carry_the_same_scope_into_the_next_ye
         carried.cell(&mut tx, "planned_amount").await.unwrap(),
         Cell::Decimal(dec("15"))
     );
+    for record in [&carried, &next] {
+        let denied = tx.savepoint(async |tx| record.unlink(tx).await).await.unwrap_err();
+        assert!(denied.message().contains("carried funds"), "{denied}");
+    }
+    carried.write(&mut tx, RawVals::new().set_cell("planned_amount", Cell::Decimal(dec("135")))).await.unwrap();
+    assert_eq!(carried.cell(&mut tx, "revision_amount").await.unwrap(), Cell::Decimal(dec("15")));
+    assert_eq!(carried.cell(&mut tx, "original_amount").await.unwrap(), Cell::Decimal(dec("120")));
 }
 
 #[tokio::test]

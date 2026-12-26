@@ -465,6 +465,9 @@ impl AccountBudget {
                 }
             }
         }
+        this.as_records().check_access(tx, Operation::Unlink).await?;
+        this.as_records().lock_for_update(tx, true).await?;
+        check_budget_exposure(tx, &this.ids(), &[], true).await?;
         sup.call(tx, this.as_records(), ()).await
     }
 
@@ -1009,6 +1012,36 @@ pub async fn refresh_budget_lines(tx: &mut Transaction, line_ids: &[i64]) -> Res
     Ok(())
 }
 
+async fn check_budget_exposure(
+    tx: &mut Transaction,
+    budgets: &[i64],
+    lines: &[i64],
+    deleting: bool,
+) -> Result<()> {
+    let blocked = tx.query(
+        "WITH selected AS (
+             SELECT id, revision_amount FROM account_budget_line WHERE budget_id=ANY($1::bigint[])
+             UNION ALL
+             SELECT id, revision_amount FROM account_budget_line WHERE id=ANY($2::bigint[])
+         )
+         SELECT 1 FROM selected l WHERE ($3 AND l.revision_amount <> 0)
+             OR EXISTS (SELECT 1 FROM account_budget_reservation r
+                        WHERE r.budget_line_id=l.id AND r.open_amount>0)
+             OR EXISTS (SELECT 1 FROM account_budget_commitment c
+                        WHERE c.budget_line_id=l.id AND c.state IN ('open','partially_billed'))
+         LIMIT 1",
+        &[&budgets, &lines, &deleting],
+    ).await?;
+    if !blocked.is_empty() {
+        return Err(Error::user(if deleting {
+            "Keep budgets and lines that have revisions, carried funds or open procurement commitments."
+        } else {
+            "Cannot close, reset or cancel a budget with open procurement reservations or Purchase Order commitments. Release or carry them forward first."
+        }));
+    }
+    Ok(())
+}
+
 async fn set_budget_state(
     this: &RecordSet<AccountBudget>,
     tx: &mut Transaction,
@@ -1059,22 +1092,7 @@ async fn set_budget_state(
     }
     let target = if target == "reopen" { "validate" } else { target };
     if matches!(target, "draft" | "cancel" | "done") {
-        let open_commitments: i64 = tx
-            .query(
-                "SELECT (SELECT count(*) FROM account_budget_reservation r JOIN account_budget_line l ON l.id=r.budget_line_id WHERE l.budget_id=ANY($1::int8[]) AND r.open_amount>0) + count(*)::int8 \
-                 FROM account_budget_commitment c \
-                 JOIN account_budget_line l ON l.id = c.budget_line_id \
-                 WHERE l.budget_id = ANY($1::int8[]) AND c.state IN ('open', 'partially_billed')",
-                &[&ids],
-            )
-            .await?[0]
-            .try_get(0)
-            .map_err(db)?;
-        if open_commitments > 0 {
-            return Err(Error::user(
-                "Cannot close, reset or cancel a budget with open procurement reservations or Purchase Order commitments. Release or carry them forward first.",
-            ));
-        }
+        check_budget_exposure(tx, &ids, &[], false).await?;
     }
     let uid = this.env().uid();
     tx.execute(
@@ -1395,6 +1413,12 @@ impl AccountBudgetLine {
         sup: Super,
     ) -> Result<Records> {
         for vals in &mut vals_list {
+            if !this.env().su() {
+                if decimal_cell(vals.get("revision_amount")).is_some_and(|v| !v.is_zero()) {
+                    return Err(Error::user("Only an approved amendment can revise the budget."));
+                }
+                vals.insert("revision_amount".into(), Cell::Decimal(Decimal::ZERO));
+            }
             normalize_budget_line_vals(vals);
             let budget_id = match vals.get("budget_id") {
                 Some(Cell::Id(id)) => Some(*id),
@@ -1434,6 +1458,9 @@ impl AccountBudgetLine {
                 "Budget lines cannot be transferred between budgets.",
             ));
         }
+        if !this.env().su() && vals.contains("revision_amount") {
+            return Err(Error::user("Only an approved amendment can revise the budget."));
+        }
         let lines = this.as_records();
         require_editable_budget(tx, lines).await?;
         let from_planned = vals.contains("planned_amount") && !vals.contains("original_amount");
@@ -1471,6 +1498,9 @@ impl AccountBudgetLine {
         sup: Super,
     ) -> Result<()> {
         require_editable_budget(tx, this.as_records()).await?;
+        this.as_records().check_access(tx, Operation::Unlink).await?;
+        this.as_records().lock_for_update(tx, true).await?;
+        check_budget_exposure(tx, &[], &this.ids(), true).await?;
         sup.call(tx, this.as_records(), ()).await
     }
 

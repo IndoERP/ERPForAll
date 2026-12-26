@@ -305,7 +305,7 @@ async fn request(
     request
 }
 
-/// Carry `amount` and everything open on a budget line forward: the new line in `target`.
+/// Carry `amount` and everything open to the matching line in `target`.
 async fn carry(
     tx: &mut Transaction,
     shop: &Shop,
@@ -330,8 +330,10 @@ async fn carry(
     let carry = create(tx, &shop.env(tx), "account.budget.amendment", vals).await;
     call(tx, &carry, "action_approve").await.unwrap();
     tx.query(
-        "SELECT max(id)::int8 FROM account_budget_line WHERE budget_id=$1",
-        &[&target.ids()[0]],
+        "SELECT l.id::int8 FROM account_budget_line l JOIN account_budget_line src ON src.id=$2
+         WHERE l.budget_id=$1 AND l.analytic_account_id=src.analytic_account_id
+           AND l.account_id IS NOT DISTINCT FROM src.account_id",
+        &[&target.ids()[0], &line],
     )
     .await
     .unwrap()[0]
@@ -612,9 +614,11 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
         assert_eq!(stages(&mut tx, services).await, amounts(0, 0, 600));
 
         // the same when the order was carried into the budget that is cancelled
-        let (third, _) = budget(&mut tx, &shop, always(), &[]).await;
+        let later = (d(ALWAYS.1 + 1, 1, 1), d(ALWAYS.1 + 1, 12, 31));
+        let (third, _) = budget(&mut tx, &shop, later, &[]).await;
         let carried = carry(&mut tx, &shop, (&second, replaced), &third, 1).await;
-        assert_eq!(stages(&mut tx, carried).await, amounts(0, 600, 600));
+        // The old-year invoice stays in the old year. Only the open amount moves.
+        assert_eq!(stages(&mut tx, carried).await, amounts(0, 600, 0));
         bill(&mut tx, &first, 1, 600).await;
         call(&mut tx, &third, "action_budget_cancel").await.unwrap();
         reorder(&mut tx, &first, 3).await.unwrap();
@@ -623,7 +627,7 @@ fn orders_and_requests_use_the_budget_of_the_account_that_their_bill_will_use() 
             row("partially_billed", 600, 1200)
         );
         assert_eq!(stages(&mut tx, replaced).await, amounts(0, 600, 1200));
-        assert_eq!(stages(&mut tx, carried).await, amounts(0, 0, 1200));
+        assert_eq!(stages(&mut tx, carried).await, amounts(0, 0, 0));
         tx.rollback().await.unwrap();
     });
 }
@@ -669,6 +673,13 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         assert_eq!(stages(&mut tx, old_lines[0]).await, amounts(200, 0, 0));
         assert_eq!(stages(&mut tx, old_lines[1]).await, amounts(120, 0, 0));
         let carried = carry(&mut tx, &shop, (&old, old_lines[0]), &new, 0).await;
+        assert_eq!(carried, new_lines[0]);
+        let target = shop.record(&tx, "account.budget.line", carried);
+        assert_eq!(new.related(&mut tx, "line_ids").await.unwrap().len(), 2);
+        assert_eq!(target.cell(&mut tx, "original_amount").await.unwrap(), number(500));
+        assert_eq!(target.cell(&mut tx, "revision_amount").await.unwrap(), number(500));
+        assert_eq!(target.cell(&mut tx, "planned_amount").await.unwrap(), number(1000));
+        assert_eq!(target.cell(&mut tx, "released_amount").await.unwrap(), number(1000));
         assert_eq!(stages(&mut tx, carried).await, amounts(200, 0, 0));
 
         // ordered in January, in two parts: the reservation becomes a commitment where it is now
@@ -694,9 +705,8 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         assert_eq!(stages(&mut tx, carried).await, amounts(0, 200, 0));
         call(&mut tx, &rest, "button_cancel").await.unwrap();
         assert_eq!(stages(&mut tx, carried).await, amounts(80, 120, 0));
-        for line in [old_lines[0], new_lines[0]] {
-            assert_eq!(stages(&mut tx, line).await, amounts(0, 0, 0));
-        }
+        assert_eq!(stages(&mut tx, old_lines[0]).await, amounts(0, 0, 0));
+        assert_eq!(stages(&mut tx, new_lines[0]).await, amounts(80, 120, 0));
         // a refresh also corrects an order of the old year that was carried into this budget
         tx.execute(
             "UPDATE purchase_order SET date_order='2026-12-20' WHERE id=$1",
