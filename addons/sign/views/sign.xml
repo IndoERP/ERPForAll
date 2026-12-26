@@ -97,6 +97,24 @@
       </form>
     </field>
   </record>
+  <record id="sender_change_form" model="ir.ui.view">
+    <field name="name">Change signing sender</field>
+    <field name="model">sign.sender.change</field>
+    <field name="arch" type="xml">
+      <form string="Change Sender" record_mode="record">
+        <p>The links of the signers go on working with the rights of the new sender.</p>
+        <group>
+          <field name="request_id" readonly="1"/>
+          <field name="sender_id" string="New sender" domain="[('active', '=', True), ('share', '=', False), ('company_ids', 'in', [company_id])]" options="{'no_create': True}"/>
+          <field name="company_id" invisible="1"/>
+        </group>
+        <footer>
+          <button name="action_apply" type="object" string="Change Sender" class="btn-primary"/>
+          <button special="cancel" string="Discard" data-hotkey="j"/>
+        </footer>
+      </form>
+    </field>
+  </record>
   <record id="request_list" model="ir.ui.view">
     <field name="name">Signing requests</field>
     <field name="model">sign.request</field>
@@ -139,10 +157,12 @@
           <button name="action_remind" type="object" string="Send Reminders" invisible="state != 'sent'"/>
           <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'sent' and (state != 'sealing' or not seal_error)"/>
           <button name="action_retry_seal" type="object" string="Retry Seal" invisible="state != 'sealing'"/>
+          <button name="action_change_sender" type="object" string="Change Sender" groups="base.group_system" invisible="not id"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,sent,sealing,completed"/>
         </header>
         <sheet>
           <div class="oe_title"><h1><field name="name" readonly="state != 'draft'"/></h1></div>
+          <field name="id" invisible="1"/>
           <group>
             <group string="Request">
               <field name="sender_id" string="Sender"/>

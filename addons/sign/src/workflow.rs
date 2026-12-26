@@ -693,6 +693,17 @@ async fn send_request(tx: &mut Transaction, req: &Request, actor: i64) -> Result
     if !(1..=90).contains(&req.validity) {
         return Err(Error::validation("Set validity between 1 and 90 days."));
     }
+    let active = tx
+        .query(
+            "SELECT 1 FROM res_users WHERE id=$1 AND active",
+            &[&req.sender],
+        )
+        .await?;
+    if active.is_empty() {
+        return Err(Error::validation(
+            "The sender of this request is archived, so its links would not open. Select Change Sender first.",
+        ));
+    }
     let files = documents(tx, req.id, false).await?;
     let rows = tx
         .query(
@@ -735,7 +746,8 @@ async fn send_request(tx: &mut Transaction, req: &Request, actor: i64) -> Result
             .await
             .map_err(|error| refused(&doc.name, error))?;
     }
-    let expires = now(tx).await? + i64::from(req.validity) * 86400;
+    let validity = i64::from(req.validity) * 86400;
+    let expires = now(tx).await? + validity;
     tx.execute(
         "UPDATE sign_request SET expires_epoch=$2,seal_profile=$3 WHERE id=$1",
         &[&req.id, &expires, &profile],
@@ -751,7 +763,7 @@ async fn send_request(tx: &mut Transaction, req: &Request, actor: i64) -> Result
     )
     .await?;
     crate::jobs::invite_next(tx, req, false).await?;
-    crate::jobs::enqueue_expiry(tx, req).await
+    crate::jobs::enqueue_expiry(tx, req, validity).await
 }
 
 fn actions() -> Result<Vec<erp_sdk::client_actions::ClientActionDecl>> {
@@ -906,18 +918,6 @@ impl SignRequest {
 
     #[method]
     #[rpc(effect = write)]
-    pub async fn erp_set_recipients(
-        this: &RecordSet<SignRequest>,
-        tx: &mut Transaction,
-        recipients: Vec<RecipientInput>,
-    ) -> Result<()> {
-        validate_recipients(&recipients)?;
-        let record = this.ensure_one()?;
-        record
-            .as_records()
-            .check_access(tx, Operation::Write)
-    #[method]
-    #[rpc(effect = write)]
     pub async fn erp_remove_document(
         this: &RecordSet<SignRequest>,
         tx: &mut Transaction,
@@ -936,6 +936,18 @@ impl SignRequest {
         remove_document(tx, req.id, false, document_id).await
     }
 
+    #[method]
+    #[rpc(effect = write)]
+    pub async fn erp_set_recipients(
+        this: &RecordSet<SignRequest>,
+        tx: &mut Transaction,
+        recipients: Vec<RecipientInput>,
+    ) -> Result<()> {
+        validate_recipients(&recipients)?;
+        let record = this.ensure_one()?;
+        record
+            .as_records()
+            .check_access(tx, Operation::Write)
             .await?;
         let req = lock_draft(
             tx,
@@ -1014,6 +1026,28 @@ impl SignRequest {
             json!({"actor":record.env().uid()}),
         )
         .await
+    }
+
+    #[method]
+    #[rpc(effect = read)]
+    pub async fn action_change_sender(
+        this: &RecordSet<SignRequest>,
+        tx: &mut Transaction,
+    ) -> Result<Value> {
+        let record = this.ensure_one()?;
+        record
+            .as_records()
+            .check_access(tx, Operation::Write)
+            .await?;
+        let id = record.as_records().id()?.ok_or_else(inconsistent)?.get();
+        Ok(Value::Json(Arc::new(json!({
+            "type": "ir.actions.act_window",
+            "name": "Change Sender",
+            "res_model": "sign.sender.change",
+            "views": [[false, "form"]],
+            "target": "new",
+            "context": {"default_request_id": id}
+        }))))
     }
 
     #[method]
@@ -1100,6 +1134,23 @@ impl SignTemplate {
     }
 
     #[method]
+    #[rpc(effect = write)]
+    pub async fn erp_remove_document(
+        this: &RecordSet<SignTemplate>,
+        tx: &mut Transaction,
+        document_id: i64,
+    ) -> Result<()> {
+        let record = this.ensure_one()?;
+        record
+            .as_records()
+            .check_access(tx, Operation::Write)
+            .await?;
+        record.as_records().lock_for_update(tx, true).await?;
+        let id = record.as_records().id()?.ok_or_else(inconsistent)?.get();
+        remove_document(tx, id, true, document_id).await
+    }
+
+    #[method]
     #[rpc(effect = read)]
     pub async fn action_edit(
         this: &RecordSet<SignTemplate>,
@@ -1133,23 +1184,6 @@ impl SignTemplate {
         this: &RecordSet<SignTemplate>,
         tx: &mut Transaction,
         requests: Vec<BatchInput>,
-    #[method]
-    #[rpc(effect = write)]
-    pub async fn erp_remove_document(
-        this: &RecordSet<SignTemplate>,
-        tx: &mut Transaction,
-        document_id: i64,
-    ) -> Result<()> {
-        let record = this.ensure_one()?;
-        record
-            .as_records()
-            .check_access(tx, Operation::Write)
-            .await?;
-        record.as_records().lock_for_update(tx, true).await?;
-        let id = record.as_records().id()?.ok_or_else(inconsistent)?.get();
-        remove_document(tx, id, true, document_id).await
-    }
-
         send: bool,
     ) -> Result<Value> {
         if requests.is_empty() || requests.len() > 25 {

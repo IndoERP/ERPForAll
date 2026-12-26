@@ -838,3 +838,108 @@ pub(super) async fn a_request_starts_again_as_a_copy(office: &Office<'_>) {
         .await
         .unwrap();
 }
+
+/// When a sender leaves, an administrator hands their request to a colleague. The links that the
+/// signers already have then work again.
+pub(super) async fn a_colleague_takes_a_request_over(office: &Office<'_>) {
+    let company = [office.company];
+    let people = ["joko@example.invalid", "kiki@example.invalid"];
+    let request = office.draft("Lease", &people).await;
+    let draft = office.draft("Lease annex", &people).await;
+    office
+        .press(office.sender, &company, request, "action_send")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    let session = office.open(people[0]).await;
+    assert_eq!(office.submit(&session, 0, "Agreed").await, "signed");
+    office.run_jobs().await;
+    let link = office.link(people[1]);
+
+    let change = async |user: i64, request: i64, sender: i64| -> Result<()> {
+        let mut tx = office.begin(user, &company).await;
+        let wizards = tx.env().records("sign.sender.change")?;
+        let values = RawVals::new()
+            .set_cell("request_id", Cell::Id(request))
+            .set_cell("sender_id", Cell::Id(sender));
+        let wizard = match wizards.create(&mut tx, vec![values]).await {
+            Ok(wizard) => wizard,
+            Err(error) => {
+                tx.rollback().await?;
+                return Err(error);
+            }
+        };
+        let done: Result<Cellular> = wizard.call(&mut tx, "action_apply", ()).await;
+        match done {
+            Ok(_) => tx.commit().await,
+            Err(error) => {
+                tx.rollback().await?;
+                Err(error)
+            }
+        }
+    };
+    let employ = async |active: bool| {
+        let mut tx = office.orm.begin(SUPERUSER_ID).await.unwrap();
+        let users = tx.env().records("res.users").unwrap();
+        users
+            .browse([office.sender])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(active)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let error = change(office.sender, request, office.admin)
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Access);
+    employ(false).await;
+    assert!(
+        office
+            .portal(&link, PublicAction::RequestCode)
+            .await
+            .is_err()
+    );
+    let error = office
+        .press(office.admin, &company, draft, "action_send")
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Select Change Sender first"));
+    for refused in [office.sender, office.outsider] {
+        let error = change(office.admin, request, refused).await.unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation);
+    }
+    change(office.admin, request, office.clerk).await.unwrap();
+
+    let expiry = row!(
+        office,
+        "SELECT run_as_user, extract(epoch FROM run_after-clock_timestamp())::float8/86400
+         FROM erp_job WHERE kind='sign.expire' AND (payload->>'request')::bigint=$1
+           AND run_as_user<>$2",
+        request,
+        office.sender
+    );
+    assert_eq!(expiry.get::<_, i64>(0), office.admin);
+    assert!((13.9..=14.1).contains(&expiry.get::<_, f64>(1)));
+    let session = office.open(people[1]).await;
+    assert_eq!(office.link(people[1]), link);
+    assert_eq!(office.submit(&session, 1, "Agreed").await, "signed");
+    office.run_jobs().await;
+    assert_eq!(office.state(request).await, ("completed".into(), None));
+    let row = row!(
+        office,
+        "SELECT r.sender_id::bigint,e.details::jsonb->>'actor',e.details::jsonb->>'from',e.details::jsonb->>'to'
+         FROM sign_request r JOIN sign_evidence e ON e.request_id=r.id AND e.name='sender_changed'
+         WHERE r.id=$1",
+        request
+    );
+    assert_eq!(row.get::<_, i64>(0), office.clerk);
+    assert_eq!(
+        [1, 2, 3].map(|column| row.get::<_, String>(column)),
+        [office.admin, office.sender, office.clerk].map(|id| id.to_string())
+    );
+    employ(true).await;
+}

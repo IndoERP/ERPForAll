@@ -9,6 +9,7 @@ erp_sdk::addon!(
 mod jobs;
 mod model;
 pub mod recipient;
+mod sender;
 mod workflow;
 
 use erp_sdk::serde_json::Value;

@@ -132,14 +132,19 @@ pub(crate) async fn invite_next(tx: &mut Transaction, req: &Request, reminder: b
     Ok(())
 }
 
-pub(crate) async fn enqueue_expiry(tx: &mut Transaction, req: &Request) -> Result<()> {
+/// Expire `req` in `seconds`.
+pub(crate) async fn enqueue_expiry(
+    tx: &mut Transaction,
+    req: &Request,
+    seconds: i64,
+) -> Result<()> {
     enqueue(
         tx,
         req,
         EXPIRE,
         format!("request:{}", req.id),
         &RequestArgs { request: req.id },
-        When::After(Duration::from_secs(req.validity as u64 * 86400)),
+        When::After(Duration::from_secs(seconds.try_into().unwrap_or(0))),
     )
     .await
 }
