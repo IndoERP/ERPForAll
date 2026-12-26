@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The shipping methods of `stock_delivery`: the charge on a quotation.
+//! The shipping methods of `stock_delivery`: the charge on a quotation, and what the delivery of the
+//! order takes over from it.
+use erp_addon_stock::quant_engine::{QuantChange, QuantKey, apply_quant_changes};
+
 use super::*;
 use crate::prices::{dec, foreign_rates};
 
@@ -218,6 +221,162 @@ fn an_order_has_one_shipping_charge_in_its_own_currency() {
             charged(&mut tx, &order, export).await,
             [("Export courier".to_owned(), Decimal::ZERO)]
         );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
+
+#[test]
+fn a_delivery_and_its_backorder_carry_the_method_and_the_real_tracking_number() {
+    run(async {
+        let (db, installed) = with_shipping().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        admin(&mut tx).await;
+        let world = world(&mut tx).await;
+        let salesperson = user(&mut tx, "method-sales", "group_sale_salesman").await;
+        let stocker = stock_user(&mut tx, "method-stock").await;
+        let row = &tx
+            .query(
+                "SELECT lot_stock_id,out_type_id FROM stock_warehouse WHERE company_id=$1",
+                &[&world.company],
+            )
+            .await
+            .unwrap()[0];
+        let (location, operation): (i64, i64) = (row.get(0), row.get(1));
+        tx.env()
+            .with_company(world.company)
+            .unwrap()
+            .records("stock.picking.type")
+            .unwrap()
+            .browse([operation])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("create_backorder", Cell::Str("always".into())),
+            )
+            .await
+            .unwrap();
+        let goods = product(&mut tx, "Parcel goods", "consu").await;
+        let fee = product(&mut tx, "Parcel charges", "service").await;
+        let courier = method(&mut tx, "Courier", fee, "50000", None).await;
+        // two of the three ordered units are in stock
+        apply_quant_changes(
+            &mut tx,
+            &[QuantChange::new(
+                QuantKey::new(world.company, goods, location),
+                Decimal::TWO,
+                Decimal::ZERO,
+            )],
+        )
+        .await
+        .unwrap();
+        let (order, _, _) = order_with_product(
+            &mut tx,
+            &world,
+            salesperson,
+            goods,
+            RawVals::new().set_cell("carrier_id", Cell::Id(courier)),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let orm = policy_orm(&db, &installed).await;
+        let (salesperson, stocker) = (
+            UserId::new(salesperson).unwrap(),
+            UserId::new(stocker).unwrap(),
+        );
+        let mut tx = orm.begin(salesperson).await.unwrap();
+        let record = tx
+            .env()
+            .records("sale.order")
+            .unwrap()
+            .browse([order])
+            .unwrap();
+        act(&mut tx, &record, "action_confirm").await.unwrap();
+        let delivery: i64 = tx
+            .query(
+                "SELECT picking_id FROM sale_stock_delivery_link WHERE order_id=$1",
+                &[&order],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        for step in ["action_assign", "button_validate"] {
+            let mut tx = orm.begin(stocker).await.unwrap();
+            let transfer = tx.env().records("stock.picking").unwrap();
+            let transfer = transfer.browse([delivery]).unwrap();
+            assert_eq!(
+                many2one(&mut tx, &transfer, "carrier_id").await,
+                Some(courier)
+            );
+            act(&mut tx, &transfer, step).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let mut tx = orm.begin(stocker).await.unwrap();
+        assert!(
+            form(&mut tx, "stock.picking", "stock", "view_picking_form")
+                .await
+                .contains("Tracking reference")
+        );
+        let backorder: i64 = tx
+            .query(
+                "SELECT id FROM stock_picking WHERE backorder_id=$1",
+                &[&delivery],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let transfers = tx.env().records("stock.picking").unwrap();
+        let backorder = transfers.browse([backorder]).unwrap();
+        assert_eq!(
+            many2one(&mut tx, &backorder, "carrier_id").await,
+            Some(courier)
+        );
+        // The courier hands out its number after the goods left; a typing error is corrected.
+        let done = transfers.browse([delivery]).unwrap();
+        assert_eq!(text(&mut tx, &done, "state").await, "done");
+        let dispatch = async |tx: &mut Transaction, transfer: &Records, number: &str| {
+            let (transfer, number) = (transfer.clone(), number.to_owned());
+            tx.savepoint(async move |tx| {
+                transfer
+                    .call::<(String,), ()>(tx, "action_send_to_shipper", (number,))
+                    .await
+            })
+            .await
+        };
+        refused(
+            dispatch(&mut tx, &done, "  ").await,
+            ErrorKind::UserError,
+            "Enter the tracking reference",
+        );
+        assert_eq!(
+            done.cell(&mut tx, "carrier_tracking_ref").await.unwrap(),
+            Cell::Null
+        );
+        for number in ["JP123456789", "JP1234567890"] {
+            dispatch(&mut tx, &done, number).await.unwrap();
+            assert_eq!(text(&mut tx, &done, "carrier_tracking_ref").await, number);
+        }
+        assert_eq!(
+            done.cell(&mut tx, "carrier_price").await.unwrap(),
+            Cell::Decimal(dec("50000"))
+        );
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(salesperson).await.unwrap();
+        let done = tx.env().records("stock.picking").unwrap();
+        let done = done.browse([delivery]).unwrap();
+        refused(dispatch(&mut tx, &done, "JP0").await, ErrorKind::Access, "");
         tx.rollback().await.unwrap();
         drop(tx);
         drop(orm);
