@@ -489,3 +489,131 @@ async fn direct_line_batch_fetches_catalog_accounts_once_per_scope() {
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();
 }
+
+/// Another product on a line moves it to that product's account, in the open form and on save. An
+/// account given with the product, or a product that was there already, keeps the choice.
+#[tokio::test]
+async fn another_product_moves_the_line_to_its_account() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx, "Harbour").await;
+    let env = tx.env().with_company(b.company).unwrap();
+    let services = category(&mut tx, "Services", None).await;
+    let mut products = Vec::new();
+    for digit in 1..=2 {
+        let (template, product) = variant(&mut tx, services).await;
+        let expense = account(&mut tx, b.company, &format!("60100{digit}"), "expense").await;
+        let income = account(&mut tx, b.company, &format!("40100{digit}"), "income").await;
+        env.records("product.template")
+            .unwrap()
+            .browse([template])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new()
+                    .set_cell("property_account_expense_id", Cell::Id(expense))
+                    .set_cell("property_account_income_id", Cell::Id(income)),
+            )
+            .await
+            .unwrap();
+        products.push((product, expense, income));
+    }
+    let [
+        (freight, freight_expense, _),
+        (rent, rent_expense, rent_income),
+    ] = products[..]
+    else {
+        unreachable!()
+    };
+    let lines = env.records("account.move.line").unwrap();
+    let [shown] = onchange::onchange(
+        &lines,
+        &mut tx,
+        vec![
+            (
+                "move_id",
+                onchange::dict(vec![
+                    ("id", Value::False),
+                    ("move_type", Value::str("in_invoice")),
+                    ("company_id", Value::Int(b.company)),
+                    ("journal_id", Value::Int(b.purchase)),
+                    ("partner_id", Value::Int(b.customer)),
+                ]),
+            ),
+            ("display_type", Value::str("product")),
+            ("product_id", Value::Int(rent)),
+            ("account_id", Value::Int(freight_expense)),
+        ],
+        "product_id",
+        ["account_id"],
+    )
+    .await;
+    assert_eq!(shown, Some(Value::Int(rent_expense)));
+
+    let model = moves(&tx, b.company);
+    let bill = model
+        .create(
+            &mut tx,
+            vec![invoice("in_invoice", b.customer, vec![line(freight, None)])],
+        )
+        .await
+        .unwrap();
+    assert_eq!(postings(&bill, &mut tx).await, [freight_expense]);
+    let bill_line = bill
+        .related(&mut tx, "invoice_line_ids")
+        .await
+        .unwrap()
+        .ids()[0];
+    for (product, given, expected) in [
+        (rent, None, rent_expense),
+        (freight, Some(b.expense), b.expense),
+        (freight, None, b.expense),
+    ] {
+        let mut vals = RawVals::new().set_cell("product_id", Cell::Id(product));
+        if let Some(account) = given {
+            vals = vals.set_cell("account_id", Cell::Id(account));
+        }
+        bill.write(
+            &mut tx,
+            RawVals::new()
+                .set_commands("invoice_line_ids", [Command::update(rec(bill_line), vals)]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(postings(&bill, &mut tx).await, [expected]);
+        assert_eq!(decimal(&bill, &mut tx, "amount_total").await, d("12"));
+    }
+
+    // one write over a bill and a customer invoice takes the account of each side
+    let sale = model
+        .create(
+            &mut tx,
+            vec![invoice(
+                "out_invoice",
+                b.customer,
+                vec![line(freight, None)],
+            )],
+        )
+        .await
+        .unwrap();
+    let sale_line = sale
+        .related(&mut tx, "invoice_line_ids")
+        .await
+        .unwrap()
+        .ids()[0];
+    lines
+        .browse([bill_line, sale_line])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new()
+                .set_cell("product_id", Cell::Id(rent))
+                .set_commands("tax_ids", [Command::clear()]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(postings(&bill, &mut tx).await, [rent_expense]);
+    assert_eq!(postings(&sale, &mut tx).await, [rent_income]);
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}

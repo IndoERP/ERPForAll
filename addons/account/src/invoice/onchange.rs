@@ -318,18 +318,17 @@ impl AccountMoveLine {
         };
         let taxes = crate::fpos::product_taxes(tx, &record, sale, partner).await?;
         assign.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
-        if id_of(&line.cell(tx, "account_id").await?, "account_id")?.is_none()
-            && let Some(account) = crate::product_accounts::propose(
-                tx,
-                &company_env,
-                head.company,
-                sale,
-                head.journal,
-                head.date.or(head.invoice_date),
-                &BTreeSet::from([product]),
-            )
-            .await?
-            .remove(&product)
+        if let Some(account) = crate::product_accounts::propose(
+            tx,
+            &company_env,
+            head.company,
+            sale,
+            head.journal,
+            head.date.or(head.invoice_date),
+            &BTreeSet::from([product]),
+        )
+        .await?
+        .remove(&product)
         {
             assign.insert("account_id".into(), Cell::Id(account));
         }

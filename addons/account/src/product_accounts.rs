@@ -336,7 +336,7 @@ pub async fn expected_bill_accounts(
     Ok(found)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Document {
     company: i64,
     sale: bool,
@@ -433,6 +433,101 @@ pub(crate) async fn propose(
     Ok(found)
 }
 
+/// What decides the default accounts on each invoice among the entries `ids`.
+async fn documents(
+    tx: &mut Transaction,
+    env: &Env,
+    ids: BTreeSet<i64>,
+) -> Result<BTreeMap<i64, Document>> {
+    let moves = env.records("account.move")?.browse(ids)?;
+    let kinds = moves.cells(tx, "move_type").await?;
+    let companies = moves.cells(tx, "company_id").await?;
+    let journals = moves.cells(tx, "journal_id").await?;
+    let dates = moves.cells(tx, "date").await?;
+    let mut docs = BTreeMap::new();
+    for ((((id, kind), company), journal), date) in moves
+        .ids()
+        .into_iter()
+        .zip(kinds)
+        .zip(companies)
+        .zip(journals)
+        .zip(dates)
+    {
+        let Cell::Str(kind) = kind else { continue };
+        if !crate::invoice::is_invoice(&kind) {
+            continue;
+        }
+        let company = id_cell(Some(&company), "company_id")?
+            .ok_or_else(|| Error::invariant("An invoice needs a company."))?;
+        let date = match date {
+            Cell::Date(d) => Some(d),
+            Cell::Null => None,
+            _ => return Err(Error::invariant("Invalid accounting date.")),
+        };
+        docs.insert(
+            id,
+            Document {
+                company,
+                sale: crate::invoice::is_sale(&kind),
+                journal: id_cell(Some(&journal), "journal_id")?,
+                date,
+            },
+        );
+    }
+    Ok(docs)
+}
+
+/// The invoice lines among `lines` by the account they get when their product becomes `product`.
+/// Under `None` are the lines that keep their account: they have this product already, no account
+/// is configured for it, or they are no product lines of an invoice.
+pub(crate) async fn on_new_product(
+    tx: &mut Transaction,
+    lines: &Records,
+    product: i64,
+) -> Result<BTreeMap<Option<i64>, Vec<i64>>> {
+    let kinds = lines.cells(tx, "display_type").await?;
+    let products = lines.cells(tx, "product_id").await?;
+    let mut owners = BTreeMap::new();
+    for (((line, owner), kind), old) in lines
+        .ids()
+        .into_iter()
+        .zip(lines.cells(tx, "move_id").await?)
+        .zip(kinds)
+        .zip(products)
+    {
+        if matches!(kind, Cell::Str(kind) if kind.as_ref() == "product")
+            && id_cell(Some(&old), "product_id")? != Some(product)
+            && let Some(owner) = id_cell(Some(&owner), "move_id")?
+        {
+            owners.insert(line, owner);
+        }
+    }
+    let docs = documents(tx, lines.env(), owners.values().copied().collect()).await?;
+    let mut proposed = BTreeMap::new();
+    for doc in docs.values().copied().collect::<BTreeSet<_>>() {
+        let env = lines.env().with_company(doc.company)?;
+        let account = propose(
+            tx,
+            &env,
+            doc.company,
+            doc.sale,
+            doc.journal,
+            doc.date,
+            &BTreeSet::from([product]),
+        )
+        .await?
+        .remove(&product);
+        proposed.insert(doc, account);
+    }
+    let mut groups: BTreeMap<Option<i64>, Vec<i64>> = BTreeMap::new();
+    for line in lines.ids() {
+        let doc = owners.get(&line).and_then(|owner| docs.get(owner));
+        let account = doc.and_then(|doc| proposed.get(doc).copied().flatten());
+        groups.entry(account).or_default().push(line);
+    }
+    Ok(groups)
+}
+
 fn needs_account(line: &RawVals, default_product_line: bool) -> bool {
     !line.contains("account_id")
         && match line.get("display_type") {
@@ -469,41 +564,7 @@ pub(crate) async fn fill_new(tx: &mut Transaction, env: &Env, lines: &mut [RawVa
     if wanted.is_empty() {
         return Ok(());
     }
-    let moves = env.records("account.move")?.browse(wanted)?;
-    let kinds = moves.cells(tx, "move_type").await?;
-    let companies = moves.cells(tx, "company_id").await?;
-    let journals = moves.cells(tx, "journal_id").await?;
-    let dates = moves.cells(tx, "date").await?;
-    let mut docs = BTreeMap::new();
-    for ((((id, kind), company), journal), date) in moves
-        .ids()
-        .into_iter()
-        .zip(kinds)
-        .zip(companies)
-        .zip(journals)
-        .zip(dates)
-    {
-        let Cell::Str(kind) = kind else { continue };
-        if !crate::invoice::is_invoice(&kind) {
-            continue;
-        }
-        let company = id_cell(Some(&company), "company_id")?
-            .ok_or_else(|| Error::invariant("An invoice needs a company."))?;
-        let date = match date {
-            Cell::Date(d) => Some(d),
-            Cell::Null => None,
-            _ => return Err(Error::invariant("Invalid accounting date.")),
-        };
-        docs.insert(
-            id,
-            Document {
-                company,
-                sale: crate::invoice::is_sale(&kind),
-                journal: id_cell(Some(&journal), "journal_id")?,
-                date,
-            },
-        );
-    }
+    let docs = documents(tx, env, wanted).await?;
     let mut groups: BTreeMap<(i64, bool), Vec<PendingLine>> = BTreeMap::new();
     for (index, line) in lines
         .iter()

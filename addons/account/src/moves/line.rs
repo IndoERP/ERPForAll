@@ -1356,7 +1356,8 @@ impl AccountMoveLine {
     }
 
     /// A line stays in its entry (/096); on a posted or cancelled entry only
-    /// [`super::post::POSTED_LINE_WRITABLE`] may be written; amounts are aligned per currency, an
+    /// [`super::post::POSTED_LINE_WRITABLE`] may be written; a new product of an invoice line brings
+    /// its taxes and its account unless the write gives them; amounts are aligned per currency, an
     /// amount in currency written alone on a foreign line re-derives its balance at the entry date,
     /// and the entries are checked for balance after the write.
     #[method(override)]
@@ -1433,6 +1434,25 @@ impl AccountMoveLine {
             let scope = super::post::line_lock_scope(&closed);
             super::post::hold_draft_entries(tx, &env, &move_ids, Operation::Write, &what, scope)
                 .await?;
+        }
+        if !vals.contains("account_id")
+            && let Some(product) = id_cell(vals.get("product_id"), "product_id")?
+        {
+            let groups =
+                crate::product_accounts::on_new_product(tx, this.as_records(), product).await?;
+            if groups.len() > 1 {
+                for (account, lines) in groups {
+                    let mut vals = vals.clone();
+                    if let Some(account) = account {
+                        vals.insert("account_id".into(), Cell::Id(account));
+                    }
+                    this.as_records().browse(lines)?.write(tx, vals).await?;
+                }
+                return Ok(());
+            }
+            if let Some(account) = groups.into_keys().next().flatten() {
+                vals.insert("account_id".into(), Cell::Id(account));
+            }
         }
         if closed.is_empty()
             && vals.contains("date_maturity")

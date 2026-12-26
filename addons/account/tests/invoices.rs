@@ -16,6 +16,8 @@ use erp_testkit::Harness;
 
 #[path = "support/external_ids.rs"]
 mod external_ids;
+#[path = "support/onchange.rs"]
+mod onchange;
 #[path = "support/posting_groups.rs"]
 mod posting_groups;
 
