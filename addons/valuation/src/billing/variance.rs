@@ -227,23 +227,32 @@ impl BillClearing {
         let mut date = crate::adjustment::today(tx, company)
             .await?
             .max(bills[0].try_get(4).map_err(db)?);
-        let mut corrected = Decimal::ZERO;
-        let mut drafts = Vec::new();
-        for r in tx.query("SELECT a.id,a.state,v.amount FROM stock_cost_bill_variance v JOIN stock_cost_adjustment a ON a.id=v.adjustment_id WHERE v.company_id=$1 AND v.purchase_line_id=$2 AND a.state<>'superseded' ORDER BY a.id",&[&company,&po]).await?{
-            if r.try_get::<_,&str>(1).map_err(db)?=="posted"{
-                corrected=corrected.checked_add(r.try_get(2).map_err(db)?).ok_or_else(difference_error)?;
-            }else{drafts.push(r.try_get::<_,i64>(0).map_err(db)?);}
-        }
+        let mut drafts = tx.query(
+            "SELECT a.id FROM stock_cost_bill_variance v
+             JOIN stock_cost_adjustment a ON a.id=v.adjustment_id
+             WHERE v.company_id=$1 AND v.purchase_line_id=$2
+               AND a.state NOT IN ('posted','superseded') ORDER BY a.id",
+            &[&company, &po],
+        ).await?.iter().map(|row| row.try_get::<_, i64>(0).map_err(db)).collect::<Result<Vec<_>>>()?;
         if !drafts.is_empty() {
             return Ok(action(drafts));
         }
-        let receipts=tx.query("SELECT d.id,d.site_id,d.quantity-coalesce(t.q,0),d.source_value-coalesce(t.v,0),d.grni_account_id,greatest(d.recognition_date,t.last) FROM stock_cost_distribution d
+        let receipts=tx.query("WITH posted AS (
+            SELECT v.receipt_id,sum(v.amount) AS amount FROM stock_cost_bill_variance v
+            JOIN stock_cost_adjustment a ON a.id=v.adjustment_id AND a.state='posted'
+            WHERE v.company_id=$1 AND v.purchase_line_id=$2 GROUP BY v.receipt_id)
+            SELECT d.id,d.site_id,d.quantity-coalesce(t.q,0),
+                   d.source_value+coalesce(p.amount,0)-coalesce(t.v,0),
+                   d.grni_account_id,greatest(d.recognition_date,t.last)
+            FROM stock_cost_distribution d
+            LEFT JOIN posted p ON p.receipt_id=d.id
             JOIN stock_posting_book b ON b.id=d.book_id AND b.purpose='primary'
             LEFT JOIN LATERAL (SELECT sum(a.quantity) q,sum(a.source_value) v,max(r.recognition_date) last FROM stock_cost_allocation a JOIN stock_cost_distribution r ON r.id=a.distribution_id AND r.event='vendor_return' WHERE a.source_id=d.id AND a.kind='return') t ON TRUE
             WHERE d.company_id=$1 AND d.purchase_line_id=$2 AND d.product_id=$3 AND d.event='receipt' ORDER BY d.id",&[&company,&po,&product]).await?;
         let mut qty = Decimal::ZERO;
         let mut received = Decimal::ZERO;
-        let mut ids = Vec::new();
+        let mut targets = Vec::new();
+        let mut to_allocate = bill_value;
         let mut quantities = Vec::new();
         for r in receipts {
             if r.try_get::<_, i64>(4).map_err(db)? != account {
@@ -256,16 +265,19 @@ impl BillClearing {
                 return Err(Error::invariant("Vendor returns exceed a receipt."));
             }
             qty = qty.checked_add(units).ok_or_else(difference_error)?;
-            received = received
-                .checked_add(r.try_get(3).map_err(db)?)
-                .ok_or_else(difference_error)?;
+            let booked: Decimal = r.try_get(3).map_err(db)?;
+            received = received.checked_add(booked).ok_or_else(difference_error)?;
             date = date.max(r.try_get(5).map_err(db)?);
             if units > Decimal::ZERO {
-                ids.push((
+                targets.push((
                     r.try_get::<_, i64>(0).map_err(db)?,
                     r.try_get::<_, Option<i64>>(1).map_err(db)?,
+                    booked,
                 ));
                 quantities.push(units);
+            } else {
+                // A fully returned receipt cannot take another correction.
+                to_allocate = to_allocate.checked_sub(booked).ok_or_else(difference_error)?;
             }
         }
         if billed != qty {
@@ -279,11 +291,7 @@ impl BillClearing {
                 "The billed and received quantities still differ. Complete the receipts, bills or returns before settling the price difference.",
             ));
         }
-        let delta = bill_value
-            .checked_sub(received)
-            .and_then(|d| d.checked_sub(corrected))
-            .ok_or_else(difference_error)?;
-        if delta.is_zero() {
+        if bill_value == received {
             if !obsolete.is_empty() {
                 return Ok(named_action(
                     obsolete,
@@ -299,8 +307,11 @@ impl BillClearing {
                  select that expense account on the cost line."
             }));
         }
-        let amounts = prorate(&quantities, delta, rounding)?;
-        for ((receipt, site), amount) in ids.into_iter().zip(amounts) {
+        // Split the billed value, then deduct each receipt's own accrual and posted corrections.
+        // Splitting the outstanding difference would charge an already corrected receipt again.
+        let amounts = prorate(&quantities, to_allocate, rounding)?;
+        for ((receipt, site, booked), target) in targets.into_iter().zip(amounts) {
+            let amount = target.checked_sub(booked).ok_or_else(difference_error)?;
             if amount.is_zero() {
                 continue;
             }

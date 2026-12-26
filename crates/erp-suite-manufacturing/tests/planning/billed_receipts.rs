@@ -652,6 +652,43 @@ fn a_price_difference_waiting_for_approval_follows_the_goods_that_moved_on() {
 }
 
 #[test]
+fn a_second_price_difference_leaves_the_first_corrected_receipt_settled() {
+    run(|| async {
+        let (_db, b, mut tx) = Buyer::setup().await;
+        let (order, receipt) = b.order(&mut tx, 10).await;
+        let rest = b.receive(&mut tx, &receipt, 5).await;
+        let first = b.bill(&mut tx, &order, 110_000).await;
+        let request = b.review(&mut tx, &first).await;
+        b.approve(&mut tx, &request).await;
+        for _ in 0..5 {
+            b.deliver(&mut tx, &receipt).await;
+        }
+        assert_eq!(posted(&mut tx, b.cost).await, whole(550_000));
+        rest.call::<_, ()>(&mut tx, "button_validate", ()).await.unwrap();
+        let second = b.bill(&mut tx, &order, 110_000).await;
+        let request = b.review(&mut tx, &second).await;
+        let changes = tx.query(
+            "SELECT m.picking_id,v.amount FROM stock_cost_bill_variance v
+             JOIN stock_cost_distribution d ON d.id=v.receipt_id
+             JOIN stock_move m ON m.id=d.move_id
+             WHERE v.bill_clearing_id IN (SELECT id FROM stock_cost_bill_clearing WHERE bill_id=$1)",
+            &[&second.int().unwrap()],
+        ).await.unwrap();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].get::<_, i64>(0), rest.int().unwrap());
+        assert_eq!(changes[0].get::<_, Decimal>(1), whole(50_000));
+        b.approve(&mut tx, &request).await;
+        b.balances(&mut tx, [
+            ("stock", b.stock, 550_000),
+            ("goods received", b.clearing, 0),
+            ("variance", b.variance, 0),
+            ("cost of sales", b.cost, 550_000),
+        ]).await;
+        b.settled(&mut tx, &second).await;
+    });
+}
+
+#[test]
 fn a_price_changed_between_two_receipts_applies_to_the_goods_that_still_arrive() {
     run(|| async {
         let (_db, b, mut tx) = Buyer::setup().await;
