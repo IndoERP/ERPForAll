@@ -3248,9 +3248,11 @@ fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
                             .unwrap()
                             .browse([row.get::<_, i64>(0)])
                             .unwrap();
+                        let detail = movement.related(&mut tx, "move_line_ids").await.unwrap();
+                        detail.ensure_one().unwrap();
                         write(
                             &mut tx,
-                            &movement,
+                            &detail,
                             RawVals::new().set_cell("quantity", decimal(now * per)),
                         )
                         .await
