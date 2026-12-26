@@ -1416,6 +1416,7 @@ fn an_arriving_lot_takes_the_expiration_date_on_the_goods() {
             .unwrap();
         let company = xid(&mut setup, "base", "main_company").await;
         let user = warehouse_user(&mut setup, company).await;
+        let manager = UserId::new(ensure_admin(&mut setup, company).await).unwrap();
         enable(&mut setup, "group_production_lot").await;
         let yoghurt = perishable(&mut setup, "Yoghurt", "8991234567891").await;
         setup.commit().await.unwrap();
@@ -1577,7 +1578,7 @@ fn an_arriving_lot_takes_the_expiration_date_on_the_goods() {
         let end = dates(&mut tx, &received).await[0].unwrap();
         assert_eq!((end.date(), end.time()), (day, (23, 59, 59, 0)));
 
-        let mut manager = orm.begin(SUPERUSER_ID).await.unwrap();
+        let mut manager = orm.begin(manager).await.unwrap();
         let bin: i64 = manager
             .query(
                 "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
