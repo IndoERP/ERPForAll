@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Purchase Report provider (`purchase.purchase_report`): vendor -> purchase orders, read through
 //! the ORM as the caller (record rules and field groups apply), one company and one period,
-//! confirmed orders only (requests for quotation and cancelled orders are left out), amounts in
-//! the company currency at each order's stored rate, orders paged per vendor. An expected arrival before the caller's
-//! today with quantities still to receive carries the danger tone.
+//! confirmed orders only (requests for quotation, orders waiting for approval and cancelled orders
+//! are left out), amounts in the company currency at each order's stored rate, orders paged per
+//! vendor. An expected arrival before the caller's today with quantities still to receive carries
+//! the danger tone.
 //!
 //! Period: `date_order` is a datetime; the period's days are compared as dates, which the domain
 //! layer turns into midnight of the caller's timezone (`env.tz`), the ORM's own convention.
@@ -26,11 +27,8 @@ use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::{BoxFuture, Load, SearchOptions};
 
 pub(crate) struct PurchaseReport;
-const SPEC: ProviderSpec = ProviderSpec::new("purchase.purchase_report", 3);
+const SPEC: ProviderSpec = ProviderSpec::new("purchase.purchase_report", 4);
 const ORDER: &str = "purchase.order";
-/// The states the report leaves out: requests for quotation and cancelled orders (the same
-/// condition as "Purchases by Product").
-const EXCLUDED_STATES: [&str; 3] = ["draft", "sent", "cancel"];
 
 fn invalid(msg: impl Into<String>) -> Error {
     Error::validation(msg.into())
@@ -132,11 +130,12 @@ fn scope(options: &Options) -> Result<Scope> {
     })
 }
 
-/// The orders of the report (company, period, confirmed), as a JSON domain.
+/// The orders of the report (company, period, confirmed as in "Purchases by Product"), as a JSON
+/// domain.
 fn orders_json(s: &Scope) -> Json {
     json!([
         ["company_id", "=", s.company],
-        ["state", "not in", EXCLUDED_STATES],
+        ["state", "=", "purchase"],
         ["date_order", ">=", day(s.from)],
         ["date_order", "<=", day(s.to)]
     ])
@@ -781,6 +780,27 @@ impl ReportProvider for PurchaseReport {
 }
 
 erp_addon_reporting::provider_declarations!(PurchaseReport);
+
+/// "Purchases by Product" of databases that installed it before counted orders that wait for
+/// approval. A condition an administrator wrote instead stays.
+#[erp_sdk::migration(addon = "purchase", version = "1.23", stage = post)]
+async fn correct_purchases_by_product(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE reporting_report_expression e
+         SET domain = replace(e.domain, '[\"state\",\"not in\",[\"draft\",\"sent\",\"cancel\"]]',
+                              '[\"state\",\"=\",\"purchase\"]')
+         FROM ir_model_data d
+         WHERE d.module = 'purchase' AND d.model = 'reporting.report.expression' AND d.res_id = e.id
+           AND e.model = 'purchase.order.line'
+           AND d.name IN ('pur_prod_ord', 'pur_prod_rec', 'pur_prod_bil', 'pur_prod_unt')",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
 
 /// The report definitions are `noupdate` data: a database that installed "Purchases by Product"
 /// before it left out requests for quotation and cancelled orders gets the condition here, dated

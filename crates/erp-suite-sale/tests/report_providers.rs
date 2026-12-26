@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Sales Report and the Purchase Report providers: they read as the caller (record rules and
 //! column groups), report amounts in the company currency, check every line id and drill target,
-//! page the orders of a partner, and agree with "Purchases by Product" on the orders they count.
+//! page the orders of a partner, and agree with "Sales by Product" and "Purchases by Product" on
+//! the orders they count.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -212,9 +213,12 @@ struct Fixture {
     azure: i64,
     /// Another seller's customer.
     birch: i64,
+    desk: i64,
     o_own: i64,
     o_none: i64,
     o_other: i64,
+    /// The seller's quotation of 7 for `azure`, never confirmed.
+    o_quote: i64,
     vendor: i64,
     bolt: i64,
     /// Confirmed, expected 2026-03-05, nothing received.
@@ -223,10 +227,12 @@ struct Fixture {
     po_future: i64,
     po_draft: i64,
     sales: i64,
+    sales_by_product: i64,
     purchases: i64,
     purchases_by_product: i64,
 }
 
+/// A quotation of 10 March 2026.
 async fn sale_order(
     tx: &mut Transaction,
     company: i64,
@@ -256,6 +262,30 @@ async fn sale_order(
             ),
     )
     .await
+}
+
+/// Confirms quotation `order` as an order of 10 March 2026 whose lines were typed in February.
+async fn confirm_sale(tx: &mut Transaction, company: i64, order: i64) {
+    tx.env()
+        .with_company(company)
+        .unwrap()
+        .records("sale.order")
+        .unwrap()
+        .browse([order])
+        .unwrap()
+        .call::<(), ()>(tx, "action_confirm", ())
+        .await
+        .unwrap();
+    tx.flush().await.unwrap();
+    // a confirmation takes the time it happens
+    for sql in [
+        "UPDATE sale_order SET date_order = '2026-03-10 10:00:00' WHERE id = $1",
+        "UPDATE sale_order_line SET date_order = '2026-03-10 10:00:00', \
+         create_date = '2026-02-20 10:00:00' WHERE order_id = $1",
+    ] {
+        tx.execute(sql, &[&order]).await.unwrap();
+    }
+    tx.invalidate_all().await.unwrap();
 }
 
 async fn purchase_order(
@@ -354,6 +384,10 @@ async fn setup() -> Fixture {
     let o_own = sale_order(&mut tx, company, azure, Some(seller), desk, "2").await;
     let o_none = sale_order(&mut tx, company, azure, None, desk, "3").await;
     let o_other = sale_order(&mut tx, company, birch, Some(other), desk, "5").await;
+    for order in [o_own, o_none, o_other] {
+        confirm_sale(&mut tx, company, order).await;
+    }
+    let o_quote = sale_order(&mut tx, company, azure, Some(seller), desk, "7").await;
 
     let po_late = purchase_order(&mut tx, company, vendor, bolt, "5", "2026-03-05 08:00:00").await;
     purchase_transition(&mut tx, company, po_late, "button_confirm").await;
@@ -368,6 +402,7 @@ async fn setup() -> Fixture {
         purchase_order(&mut tx, company, vendor, bolt, "11", "2026-03-20 08:00:00").await;
 
     let sales = xmlid(&mut tx, "sale", "report_sales_ledger").await;
+    let sales_by_product = xmlid(&mut tx, "sale", "report_sales_by_product").await;
     let purchases = xmlid(&mut tx, "purchase", "report_purchase_ledger").await;
     let purchases_by_product = xmlid(&mut tx, "purchase", "report_purchase_by_product").await;
     tx.commit().await.unwrap();
@@ -382,15 +417,18 @@ async fn setup() -> Fixture {
         buyer,
         azure,
         birch,
+        desk,
         o_own,
         o_none,
         o_other,
+        o_quote,
         vendor,
         bolt,
         po_late,
         po_future,
         po_draft,
         sales,
+        sales_by_product,
         purchases,
         purchases_by_product,
     }
@@ -451,6 +489,18 @@ fn partner_suffix(partner: i64) -> String {
     format!("group:partner_id~res.partner~{partner}")
 }
 
+/// The group of `product` in a report by product, under the line `section` of "Sales by Product".
+fn product_suffix(section: &str, product: i64) -> String {
+    format!("{section}|group:product_id~product.product~{product}")
+}
+
+/// The lines of `report` in March 2026, with its options.
+async fn march(f: &Fixture, env: &Env, tx: &mut Transaction, report: i64) -> (Json, Vec<Json>) {
+    let opts = options(f, env, tx, report).await;
+    let rows = lines(&runtime::report_lines(env, tx, &opts).await.unwrap());
+    (opts, rows)
+}
+
 fn refused(result: erp_fields::Result<Json>, message: &str) {
     let error = result.expect_err(message);
     assert!(
@@ -491,8 +541,8 @@ async fn domain_ids(env: &Env, tx: &mut Transaction, model: &str, domain: &Json)
     ids
 }
 
-/// The own-documents salesman: his and the unassigned orders, in the lines, the expansion and the
-/// drill-downs; another seller's order and customer stay out.
+/// The own-documents salesman: his and the unassigned confirmed orders, in the lines, the expansion
+/// and the drill-downs; another seller's order and customer and his own quotation stay out.
 #[test]
 fn the_own_documents_salesman_reads_own_and_unassigned_orders_only() {
     run(async {
@@ -518,6 +568,7 @@ fn the_own_documents_salesman_reads_own_and_unassigned_orders_only() {
         );
         assert!(ends_with(&rows, &partner_suffix(f.birch)).is_none());
         assert!(ends_with(&rows, &order_suffix("sale.order", f.o_other)).is_none());
+        assert!(ends_with(&rows, &order_suffix("sale.order", f.o_quote)).is_none());
         for order in [f.o_own, f.o_none] {
             assert!(ends_with(&rows, &order_suffix("sale.order", order)).is_some());
         }
@@ -819,9 +870,12 @@ fn unknown_options_lines_and_targets_are_refused() {
 fn orders_of_a_customer_are_paged() {
     run(async {
         let f = setup().await;
-        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&f.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         for _ in 0..10 {
-            sale_order(&mut tx, f.company, f.azure, None, f.bolt, "1").await;
+            let order = sale_order(&mut tx, f.company, f.azure, None, f.bolt, "1").await;
+            confirm_sale(&mut tx, f.company, order).await;
         }
         tx.execute(
             "UPDATE reporting_report SET load_more_limit = 10 WHERE id = $1",
@@ -836,7 +890,7 @@ fn orders_of_a_customer_are_paged() {
             &env,
             &mut tx,
             "sale.order",
-            &json!([["partner_id", "=", f.azure]]),
+            &json!([["partner_id", "=", f.azure], ["state", "=", "sale"]]),
         )
         .await;
         assert_eq!(visible.len(), 12);
@@ -1002,6 +1056,208 @@ fn a_late_arrival_is_marked_danger() {
         let future = ends_with(&rows, &order_suffix("purchase.order", f.po_future)).unwrap();
         assert_eq!(late["cells"][planned]["tone"], "danger");
         assert!(future["cells"][planned].get("tone").is_none());
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+/// "Sales by Product" counts an order in the month of its order date, like the Sales Report, not in
+/// the month its lines were typed, and keeps quotations on their own line.
+#[test]
+fn sales_by_product_counts_an_order_on_its_order_date() {
+    run(async {
+        let f = setup().await;
+        let (mut tx, env) = as_user(&f, f.seller).await;
+        let (ledger_opts, ledger) = march(&f, &env, &mut tx, f.sales).await;
+        let (opts, rows) = march(&f, &env, &mut tx, f.sales_by_product).await;
+        for (section, expected) in [
+            (
+                "CONFIRMED",
+                [("qty", "5"), ("untaxed", "500"), ("margin", "200")],
+            ),
+            (
+                "QUOTATIONS",
+                [("qty", "7"), ("untaxed", "700"), ("margin", "280")],
+            ),
+        ] {
+            let desk = ends_with(&rows, &product_suffix(section, f.desk)).unwrap();
+            for (label, value) in expected {
+                assert_eq!(
+                    amount(&desk, column(&opts, label)),
+                    dec(value),
+                    "{section} {label}"
+                );
+                if section == "CONFIRMED" {
+                    let total = amount(ledger.last().unwrap(), column(&ledger_opts, label));
+                    assert_eq!(total, dec(value), "Sales Report {label}");
+                }
+            }
+        }
+        let mut february = opts.clone();
+        february["date"] = json!({"mode": "range", "preset": "custom",
+            "from": "2026-02-01", "to": "2026-02-28"});
+        let rows = lines(
+            &runtime::report_lines(&env, &mut tx, &february)
+                .await
+                .unwrap(),
+        );
+        assert!(ends_with(&rows, &product_suffix("CONFIRMED", f.desk)).is_none());
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+/// An order that waits for a manager is not bought yet: both purchase reports and the analysis
+/// leave it out, like a request for quotation and a cancelled order.
+#[test]
+fn an_order_waiting_for_approval_is_not_in_the_purchase_reports() {
+    use erp_addon_base::ir_config_setting::{read_values, write_values};
+    use erp_addon_purchase::settings::{AMOUNT_SETTING, APPROVAL_SETTING};
+    use erp_sdk::settings::SettingsScope;
+    use erp_sdk::views::wire::WireId;
+    run(async {
+        let f = setup().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&f.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let env = tx.env().with_company(f.company).unwrap();
+        let scope = || SettingsScope::Company {
+            company_id: WireId::try_from(u64::try_from(f.company).unwrap()).unwrap(),
+        };
+        let keys = vec![APPROVAL_SETTING.to_owned(), AMOUNT_SETTING.to_owned()];
+        let read = read_values(&env, &mut tx, scope(), keys).await.unwrap();
+        let revision = serde_json::to_value(&read).unwrap()["revision"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        write_values(
+            &env,
+            &mut tx,
+            scope(),
+            revision,
+            vec![
+                (APPROVAL_SETTING.to_owned(), Value::str("two_step")),
+                (AMOUNT_SETTING.to_owned(), Value::Float(0.0)),
+            ],
+        )
+        .await
+        .unwrap();
+        let action = xmlid(&mut tx, "purchase", "action_purchase_order_analysis").await;
+        let analysis: String = tx
+            .query("SELECT domain FROM ir_act_window WHERE id = $1", &[&action])
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let (mut tx, env) = as_user(&f, f.buyer).await;
+        purchase_transition(&mut tx, f.company, f.po_draft, "button_confirm").await;
+        let waiting = env
+            .records("purchase.order")
+            .unwrap()
+            .browse([f.po_draft])
+            .unwrap();
+        assert_eq!(
+            waiting.cell(&mut tx, "state").await.unwrap(),
+            Cell::Str("to approve".into())
+        );
+        for (report, line) in [
+            (f.purchases, partner_suffix(f.vendor)),
+            (f.purchases_by_product, product_suffix("PRODUCTS", f.bolt)),
+        ] {
+            let (opts, rows) = march(&f, &env, &mut tx, report).await;
+            let row = ends_with(&rows, &line).unwrap();
+            assert_eq!(amount(&row, column(&opts, "ordered")), dec("8"), "{line}");
+            assert!(ends_with(&rows, &order_suffix("purchase.order", f.po_draft)).is_none());
+        }
+        let analysis: Json = serde_json::from_str(
+            &analysis
+                .replace('\'', "\"")
+                .replace('(', "[")
+                .replace(')', "]")
+                .replace("False", "false"),
+        )
+        .unwrap();
+        let bought = domain_ids(
+            &env,
+            &mut tx,
+            "purchase.order.line",
+            &json!([["order_id", "in", [f.po_late, f.po_future]]]),
+        )
+        .await;
+        assert_eq!(
+            domain_ids(&env, &mut tx, "purchase.order.line", &analysis).await,
+            bought
+        );
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}
+
+/// Databases that installed the reports by product before get the corrected definitions, and what an
+/// administrator chose instead stays.
+#[test]
+fn an_upgrade_corrects_the_installed_reports_by_product() {
+    type Definition = (String, Option<String>, Option<String>, Option<String>);
+    async fn definitions(tx: &mut Transaction) -> Vec<Definition> {
+        tx.query(
+            "SELECT d.name, e.field, e.date_field, e.domain FROM reporting_report_expression e \
+             JOIN ir_model_data d ON d.res_id = e.id AND d.model = 'reporting.report.expression' \
+             WHERE (d.module = 'sale' AND d.name LIKE 'sale_prod_%') \
+                OR (d.module = 'purchase' AND d.name LIKE 'pur_prod_%') ORDER BY d.name",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect()
+    }
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut expected = definitions(&mut tx).await;
+        for sql in [
+            "UPDATE reporting_report_expression SET date_field = 'create_date' \
+             WHERE model = 'sale.order.line'",
+            "UPDATE reporting_report_expression SET \
+                 domain = '[[\"product_id\",\"!=\",false],[\"state\",\"not in\",[\"draft\",\"sent\",\"cancel\"]]]' \
+             WHERE model = 'purchase.order.line'",
+            "UPDATE reporting_report_expression e SET date_field = 'write_date' FROM ir_model_data d \
+             WHERE d.res_id = e.id AND d.model = 'reporting.report.expression' \
+               AND d.name = 'sale_prod_conf_qty'",
+        ] {
+            assert!(tx.execute(sql, &[]).await.unwrap() > 0);
+        }
+        let old = definitions(&mut tx).await;
+        // every expression but the two formulas differs from the shipped one
+        assert_eq!(
+            old.iter().zip(&expected).filter(|(a, b)| a != b).count(),
+            10
+        );
+        expected
+            .iter_mut()
+            .find(|row| row.0 == "sale_prod_conf_qty")
+            .unwrap()
+            .2 = Some("write_date".into());
+        for (addon, name, from) in [
+            ("sale", "correct_sales_by_product", "1.23.2"),
+            ("purchase", "correct_purchases_by_product", "1.22.0"),
+        ] {
+            let step = erp_modules::MIGRATIONS
+                .iter()
+                .find(|step| step.addon() == addon && step.name() == name)
+                .unwrap();
+            let from = erp_modules::migrations::parse_migration_folder_version(from).unwrap();
+            for _ in 0..2 {
+                (step.run())(&mut tx, &from).await.unwrap();
+            }
+        }
+        assert_eq!(definitions(&mut tx).await, expected);
         tx.rollback().await.unwrap();
         drop(tx);
         f.db.cleanup().await.unwrap();

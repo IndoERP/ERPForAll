@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Sales Report provider (`sale.sales_report`): customer -> sales orders, read through the ORM as
-//! the caller (record rules and field groups apply), one company and one period, amounts in the
-//! company currency at each order's stored rate, orders paged per customer.
+//! the caller (record rules and field groups apply), one company and one period, confirmed orders
+//! only (quotations and cancelled orders are left out), amounts in the company currency at each
+//! order's stored rate, orders paged per customer.
 //!
 //! Period: `date_order` is a datetime; the period's days are compared as dates, which the domain
 //! layer turns into midnight of the caller's timezone (`env.tz`), the ORM's own convention.
@@ -24,7 +25,7 @@ use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::{BoxFuture, FieldType, Load, SearchOptions};
 
 pub(crate) struct SalesReport;
-const SPEC: ProviderSpec = ProviderSpec::new("sale.sales_report", 3);
+const SPEC: ProviderSpec = ProviderSpec::new("sale.sales_report", 4);
 const ORDER: &str = "sale.order";
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -118,11 +119,11 @@ fn scope(options: &Options) -> Result<Scope> {
     })
 }
 
-/// The orders of the report (company, period, not cancelled), as a JSON domain.
+/// The orders of the report (company, period, confirmed), as a JSON domain.
 fn orders_json(s: &Scope) -> Json {
     json!([
         ["company_id", "=", s.company],
-        ["state", "!=", "cancel"],
+        ["state", "=", "sale"],
         ["date_order", ">=", day(s.from)],
         ["date_order", "<=", day(s.to)]
     ])
@@ -792,6 +793,27 @@ impl ReportProvider for SalesReport {
 }
 
 erp_addon_reporting::provider_declarations!(SalesReport);
+
+/// The definition of "Sales by Product" is `noupdate` data. Databases that installed it before get
+/// the order date instead of the day a line was typed. A date an administrator chose instead stays.
+#[erp_sdk::migration(addon = "sale", version = "1.24", stage = post)]
+async fn correct_sales_by_product(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE reporting_report_expression e
+         SET date_field = 'date_order'
+         FROM ir_model_data d
+         WHERE d.module = 'sale' AND d.model = 'reporting.report.expression' AND d.res_id = e.id
+           AND e.model = 'sale.order.line' AND e.date_field = 'create_date'
+           AND d.name IN ('sale_prod_conf_qty', 'sale_prod_conf_unt', 'sale_prod_conf_mar',
+                          'sale_prod_quot_qty', 'sale_prod_quot_unt', 'sale_prod_quot_mar')",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
 
 /// The report definitions are `noupdate` data: a database that installed them before the margin
 /// columns carried their field's group gets the group here, so the columns and their values exist
