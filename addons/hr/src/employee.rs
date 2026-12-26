@@ -686,8 +686,14 @@ impl HrEmployee {
                 }
             }
         }
+        let stays = vals.get("departure_date") == Some(&Cell::Null);
         let _: () = sup.call(tx, employees, (vals,)).await?;
-        if routes_changed && employees.rec_ids().iter().all(|id| !id.is_new()) {
+        let saved = employees.rec_ids().iter().all(|id| !id.is_new());
+        if stays && saved {
+            // Without a departure the contracts that it closed run on.
+            reopen_contracts(tx, employees).await?;
+        }
+        if routes_changed && saved {
             tx.flush().await?;
             let _: () = employees
                 .call(tx, "_refresh_document_reviewers", ())

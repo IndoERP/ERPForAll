@@ -249,15 +249,15 @@ pub(crate) async fn close_contracts(
 /// status. Returns the names of the reopened contracts.
 pub(crate) async fn reopen_contracts(
     tx: &mut Transaction,
-    employee: &Records,
+    employees: &Records,
 ) -> Result<Vec<String>> {
-    let contracts = employee
+    let contracts = employees
         .env()
         .records("hr.employee.version")?
         .search(
             tx,
             &Domain::from_json(&json!([
-                ["employee_id", "=", employee.int()?],
+                ["employee_id", "in", employees.ids()],
                 ["closed_by_departure", "!=", false]
             ]))?,
         )

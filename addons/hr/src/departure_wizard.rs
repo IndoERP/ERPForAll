@@ -201,14 +201,14 @@ impl HrDepartureWizard {
                 .await?;
         }
 
-        // A departure registered again, with another date, replaces what the first one closed.
-        reopen_contracts(tx, &employee).await?;
         let mut vals = RawVals::new()
             .set_cell("departure_reason_id", reason_cell)
             .set_cell("departure_date", Cell::Date(last_day))
             .set_cell("departure_description", desc_cell);
         let mut contracts = Vec::new();
         if update_end {
+            // A departure registered again, with another date, replaces what the first one closed.
+            reopen_contracts(tx, &employee).await?;
             contracts = close_contracts(tx, &employee, last_day).await?;
             if employee.cell(tx, "current_version_id").await? == Cell::Null {
                 vals = vals.set_cell("contract_date_end", Cell::Date(last_day));

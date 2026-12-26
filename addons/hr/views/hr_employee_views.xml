@@ -121,7 +121,7 @@
       <form string="Employee">
         <header>
           <button name="action_open_departure_wizard" type="object" string="End of Collaboration" class="btn-secondary" invisible="not active" groups="hr.group_hr_user"/>
-          <button name="action_cancel_departure" type="object" string="Restore Collaboration" class="btn-primary" invisible="active" groups="hr.group_hr_user"/>
+          <button name="action_cancel_departure" type="object" string="Restore Collaboration" class="btn-primary" invisible="active and not departure_date" groups="hr.group_hr_user"/>
           <button name="action_generate_barcode" type="object" string="Generate Badge ID" class="btn-secondary" groups="hr.group_hr_user"/>
         </header>
         <sheet>

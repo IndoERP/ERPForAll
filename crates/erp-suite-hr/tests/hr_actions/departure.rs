@@ -343,10 +343,9 @@ fn an_upgrade_leaves_the_option_off_in_older_dialogs() {
     });
 }
 
-/// Before 1.11 the dialog left the contract open. The upgrade ends the contract of a person who
-/// left that way, so payroll stops; restoring the employee opens it again. The contract of an
-/// employee who still works here, or whose end date was kept on purpose, stays as it is; the
-/// upgrade only logs that the end date on the employee is another one.
+/// Before 1.11 the dialog left the contract as it was. The upgrade ends the contract of a person
+/// who left that way, archived or not, so payroll stops; restoring the employee brings the old end
+/// date back. The contract of an employee whose end date was kept on purpose stays as it is.
 #[test]
 fn an_upgrade_ends_the_contracts_of_people_who_left() {
     run(|| async {
@@ -355,10 +354,11 @@ fn an_upgrade_ends_the_contracts_of_people_who_left() {
         let left = date(2026, 6, 30);
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let mut contracts = Vec::new();
-        for (name, active, end) in [
-            ("Left", false, Some(left)),
-            ("Kept", false, None),
-            ("Working", true, Some(left)),
+        let december = date(2026, 12, 31);
+        for (name, active, end, contract_end) in [
+            ("Left", false, Some(left), None),
+            ("Kept", false, None, None),
+            ("Working", true, Some(left), Some(december)),
         ] {
             let mut vals = employee(name, company, None)
                 .set_cell("active", Cell::Bool(active))
@@ -372,7 +372,8 @@ fn an_upgrade_ends_the_contracts_of_people_who_left() {
                 "hr.employee.version",
                 named(name)
                     .set_cell("employee_id", Cell::Id(person))
-                    .set_cell("date_start", Cell::Date(date(2026, 1, 1))),
+                    .set_cell("date_start", Cell::Date(date(2026, 1, 1)))
+                    .set_cell("date_end", contract_end.map_or(Cell::Null, Cell::Date)),
             )
             .await;
             contracts.push((person, contract));
@@ -399,17 +400,20 @@ fn an_upgrade_ends_the_contracts_of_people_who_left() {
         let orm = policy_orm(&db).await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let running = Cell::Str("running".into());
-        for ((_, contract), end) in contracts
-            .iter()
-            .zip([Cell::Date(left), Cell::Null, Cell::Null])
+        for ((_, contract), end) in
+            contracts
+                .iter()
+                .zip([Cell::Date(left), Cell::Null, Cell::Date(left)])
         {
             assert_eq!(terms(&mut tx, *contract).await, (end, running.clone()));
         }
-        let (person, contract) = contracts[0];
-        call(&mut tx, "hr.employee", person, "action_cancel_departure")
-            .await
-            .unwrap();
-        assert_eq!(terms(&mut tx, contract).await, (Cell::Null, running));
+        for (index, before) in [(0, Cell::Null), (2, Cell::Date(december))] {
+            let (person, contract) = contracts[index];
+            call(&mut tx, "hr.employee", person, "action_cancel_departure")
+                .await
+                .unwrap();
+            assert_eq!(terms(&mut tx, contract).await, (before, running.clone()));
+        }
         tx.rollback().await.unwrap();
     });
 }
