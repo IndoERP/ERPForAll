@@ -27,7 +27,7 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 | **2. Customer Invoice + Partial/Full Pay** | `INV/2026/00025` (`PT Sinar Abadi Elektronik`) | `2 × $150.00` + `VAT 11%` (`$33.00`) = `$333.00` → Partial `$100.00` (`PBNK1/2026/00028`) + Final `$233.00` (`PBNK1/2026/00029`) |
 | **3. Customer Credit Note** | `RINV/2026/00003` | Full reversal `$333.00` referencing `INV/2026/00025` |
 | **4. Vendor Bill & Payment** | `BILL/2026/11/0021` (`Baja Sentosa Abadi`) | `1 × $200.00` = `$200.00` → Paid in full (`PAID`, `$0.00` due) |
-| **5. Bank Statement & Reconciliation** | Bank Statement (`Main Bank`, `$100.00`) → `BNK1/2026/00012` | Line reconciled to Counterpart Account (`RECONCILED`, statement auto-posted) |
+| **5. Bank Statement & Reconciliation** | Bank Statement (`Main Bank`, `$100.00`) → `BNK1/2026/00012` | Line matched with payment `PBNK1/2026/00028` (`RECONCILED`, statement auto-posted) |
 | **6. Period-End Statements** | `Trial Balance`, `Balance Sheet`, `P&L`, `General Ledger`, `Cash Flow`, `Tax Report` | Verified balanced (`Debit = Credit`), drilled down, and exported to PDF & XLSX |
 
 <a id="step-1-manual-je"></a>
@@ -48,7 +48,7 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 
 1. Open **Accounting → Customers → Invoices → New**, pick `PT Sinar Abadi Elektronik`, add `2` units @ `$150.00` with `VAT 11% (Sales)` (`$33.00` tax → **`$333.00`** total), click **Save**, and **Confirm** (`INV/2026/00025`).
 2. **Partial Payment (`$100.00`)**: Click **Register Payment**, choose `Main Bank`, set **Amount** to **`$100.00`** (leaving Payment Difference **`$233.00`** set to **Keep open**), and click **Pay** (`PBNK1/2026/00028`). Verify **Amount Due = `$233.00`**.
-3. **Final Payment (`$233.00`)**: Click **Register Payment** again, confirm **`$233.00`**, and click **Pay** (`PBNK1/2026/00029`). Invoice **`INV/2026/00025`** transitions to **PAID** (`Amount Due = $0.00`, `2 Payments`).
+3. **Final Payment (`$233.00`)**: Click **Register Payment** again, confirm **`$233.00`**, and click **Pay** (`PBNK1/2026/00029`). Invoice **`INV/2026/00025`** transitions to **PAID** (`Amount Due = $0.00`, `2 Payments`). Both payments wait on `101300 Outstanding Receipts` until the bank statement shows the money.
 4. **Credit Note (`RINV/2026/00003`)**: Click **Credit Note**, enter the reversal reason, and confirm to post **`RINV/2026/00003`** (`$333.00`).
 
 ![Posted Customer Invoice INV/2026/00025 showing $300.00 untaxed, $33.00 VAT 11%, and $333.00 total.](../assets/user-manual/accounting/customer-invoice-posted.webp)
@@ -61,7 +61,7 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 ## Step 3: Record and Settle a Vendor Bill (`BILL/2026/11/0021`)
 
 1. Open **Accounting → Vendors → Bills → New**, select `Baja Sentosa Abadi`, enter **Bill Date** and **Reference**, add `1` line @ `$200.00`, click **Save**, and **Confirm** (`BILL/2026/11/0021`).
-2. Click **Register Payment**, pay `$200.00` from `Main Bank`, and confirm the bill updates to **PAID** with `$0.00` Amount Due.
+2. Click **Register Payment**, pay `$200.00` from `Main Bank`, and confirm the bill updates to **PAID** with `$0.00` Amount Due. The payment waits on `101400 Outstanding Payments` until the bank carries it out.
 
 ![Posted Vendor Bill BILL/2026/11/0021 for Baja Sentosa Abadi ($200.00) ready for payment registration.](../assets/user-manual/accounting/vendor-bill-posted.webp)
 
@@ -69,8 +69,8 @@ This worked walkthrough demonstrates a full **Record-to-Report** accounting cycl
 ## Step 4: Reconcile a Bank Statement (`BNK1/2026/00012`)
 
 1. Open **Accounting → More → Accounting → Bank Statements → New**, select `Main Bank`, add a `$100.00` transaction line, and click **Save** (confirming **Computed Balance = `$100.00`**).
-2. Open **Accounting → More → Accounting → Bank Reconciliation**, select the unreconciled `$100.00` line, choose the appropriate open invoice/bill or **Counterpart Account**, and click **Reconcile**.
-3. Verify the line turns **RECONCILED** and links directly to posted bank entry **`BNK1/2026/00012`**.
+2. Open **Accounting → More → Accounting → Bank Reconciliation**, select the unreconciled `$100.00` line, choose payment `PBNK1/2026/00028` in **Match Payment**, and click **Reconcile**.
+3. Verify the line turns **RECONCILED** and links directly to posted bank entry **`BNK1/2026/00012`**, which moves `$100.00` from `101300 Outstanding Receipts` to `101100 Main Bank Account`.
 
 ![Reconciled bank statement line displaying the RECONCILED badge and generated journal entry BNK1/2026/00012.](../assets/user-manual/accounting/bank-reconciled-line.webp)
 
@@ -81,7 +81,7 @@ Open **Accounting → More → Reporting** to verify every posting rolled cleanl
 
 1. **Trial Balance**: Confirm **Total Debit = Total Credit** (`$0.00` net imbalance across all accounts).
 2. **Balance Sheet & Profit and Loss**: Enable **Previous period** comparison and **Unfold all lines**; verify Assets = Liabilities + Equity and Net Profit ties to Current Year Earnings.
-3. **General Ledger**: Unfold `101100 Main Bank Account` and click **Records behind** on any figure to drill straight into the underlying posted Journal Items, then return via breadcrumb.
+3. **General Ledger**: Unfold `101100 Main Bank Account`. Of this example it shows only the `$100.00` that the bank statement confirmed. `101300 Outstanding Receipts` still holds the `$233.00` and `101400 Outstanding Payments` the `$200.00` that wait for the bank. Click **Records behind** on any figure to drill straight into the underlying posted Journal Items, then return via breadcrumb.
 4. **Cash Flow Statement, Partner Ledger, Aged Receivable/Payable & Tax Report**: Reconcile closing liquidity, verify open customer/vendor balances, and confirm VAT output vs. input totals.
 5. Click **PDF** and **XLSX** to archive period-end audit packages, then lock the period with the **Global Lock Date** in **Accounting → More → Configuration → Settings → Configure company accounting**.
 
@@ -95,10 +95,10 @@ Open **Accounting → More → Reporting** to verify every posting rolled cleanl
 | 1a. Manual JE | `GEN/2026/11/0003` | `511000 Purchased Supplies` | `101200 Petty Cash` | `$100.00` |
 | 1b. Reversal | `GEN/2026/11/0004` | `101200 Petty Cash` | `511000 Purchased Supplies` | `$100.00` |
 | 2a. Customer Invoice | `INV/2026/00025` | `Accounts Receivable` (`$333.00`) | `Sales Revenue` (`$300.00`) + `VAT Output` (`$33.00`) | `$333.00` |
-| 2b. Partial + Final Pay | `PBNK1/2026/00028` & `00029` | `Main Bank` (`$100 + $233`) | `Accounts Receivable` (`$333.00`) | `$333.00` |
+| 2b. Partial + Final Pay | `PBNK1/2026/00028` & `00029` | `101300 Outstanding Receipts` (`$100 + $233`) | `Accounts Receivable` (`$333.00`) | `$333.00` |
 | 2c. Credit Note | `RINV/2026/00003` | `Sales Revenue` (`$300`) + `VAT Output` (`$33`) | `Accounts Receivable` (`$333.00`) | `$333.00` |
 | 3a. Vendor Bill | `BILL/2026/11/0021` | `Expense / Inventory` | `Accounts Payable` | `$200.00` |
-| 3b. Vendor Payment | Payment (`PAID`) | `Accounts Payable` | `Main Bank` | `$200.00` |
-| 4. Bank Reconciliation | `BNK1/2026/00012` | `101100 Main Bank Account` | `Counterpart / Clearing Account` | `$100.00` |
+| 3b. Vendor Payment | Payment (`PAID`) | `Accounts Payable` | `101400 Outstanding Payments` | `$200.00` |
+| 4. Bank Reconciliation | `BNK1/2026/00012` | `101100 Main Bank Account` | `101300 Outstanding Receipts` | `$100.00` |
 
 Next, continue to [Budget Control (AVC), Controlling & Fixed Asset Depreciation Full-Cycle Example](accounting-budget-depreciation-full-cycle-example.md) for enterprise budget enforcement, depreciation runs, and CIP settlements.

@@ -86,7 +86,7 @@ This worked walkthrough follows a single real-world customer order across **Sale
 3. Verify the settled invoice:
    * Status badge updates to **PAID** with **Amount Due = `$0.00`**.
    * Smart buttons link directly to **`1 Sales Orders`** (`S00021`) and **`1 Payments`** (`PBNK1/2026/00031`).
-   * Accounting posts **Debit Main Bank / Outstanding Receipts `$1,282.50`** / **Credit Accounts Receivable `$1,282.50`**.
+   * Accounting posts **Debit Outstanding Receipts `$1,282.50`** / **Credit Accounts Receivable `$1,282.50`**. The amount moves to `Main Bank` when you [match the payment with its bank statement line](accounting-bank-reconciliation.md).
 
 ![Settled Customer Invoice INV/2026/00026 displaying PAID status, $0.00 Amount Due, and smart buttons to S00021 and payment PBNK1/2026/00031.](../assets/user-manual/sales/invoice-paid-linked-so.webp)
 
@@ -113,7 +113,7 @@ Suppose the customer returns `1` table (`$427.50`) after delivery and payment:
 | 2. Confirm Order | `S00021` (Sales Order) | Sales | `0` (`3` reserved) | None |
 | 3. Delivery | `Main/OUT/00023` (Done) | Inventory | **`-3` units** | Inventory / COGS outflow |
 | 4. Invoice | `INV/2026/00026` (Posted) | Accounting | `0` | Dr Receivable `$1,282.50` / Cr Revenue `$1,282.50` |
-| 5. Payment | `PBNK1/2026/00031` (Paid) | Accounting | `0` | Dr Bank `$1,282.50` / Cr Receivable `$1,282.50` |
+| 5. Payment | `PBNK1/2026/00031` (Paid) | Accounting | `0` | Dr Outstanding Receipts `$1,282.50` / Cr Receivable `$1,282.50` |
 | 6a. Return Receipt | `Main/IN/00025` (Done) | Inventory | **`+1` unit** | Inventory / COGS reversal |
 | 6b. Partial Credit Note | `RINV/2026/00004` (Posted) | Accounting | `0` | Dr Revenue `$427.50` / Cr Receivable `$427.50` |
 | **Net Final Position** | — | **All** | **`-2` units sold** | **Net Revenue `$855.00`, `$427.50` credit/refund** |
