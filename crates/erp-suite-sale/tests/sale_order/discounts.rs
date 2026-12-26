@@ -511,6 +511,34 @@ fn a_coupon_takes_the_taxes_of_the_goods() {
         let desk = super::lines::product(&mut tx, "Desk", "consu", "order").await;
         promotion(&mut tx, "TEN", "percent", "10", "0").await;
         let ten = dec("-10");
+        // a package of three equal parts for 900, each with its own taxes
+        let package = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Package".into()))
+                .set_cell("type", Cell::Str("combo".into()))
+                .set_cell("list_price", Cell::Decimal(dec("900"))),
+        )
+        .await;
+        let template = package.related(&mut tx, "product_tmpl_id").await.unwrap();
+        for (name, taxes) in [
+            ("Lamp", vec![vat, levy]),
+            ("Book", vec![other]),
+            ("Bread", vec![]),
+        ] {
+            let part = super::prices::product(&mut tx, name, "1", &taxes).await;
+            create(
+                &mut tx,
+                "product.bundle.slot",
+                RawVals::new()
+                    .set_cell("name", Cell::Str(name.into()))
+                    .set_cell("product_tmpl_id", Cell::Id(template.ids()[0]))
+                    .set_cell("default_product_id", Cell::Id(part))
+                    .set_cell("allocation_weight", Cell::Decimal(Decimal::ONE)),
+            )
+            .await;
+        }
         for (goods, coupons, expected) in [
             (
                 vec![("1000", vec![])],
@@ -538,8 +566,21 @@ fn a_coupon_takes_the_taxes_of_the_goods() {
                 vec![(ten, vec![vat])],
                 ["90", "14", "104"],
             ),
+            // no goods but the package
+            (
+                vec![],
+                vec![
+                    (dec("-30"), vec![]),
+                    (dec("-30"), vec![vat]),
+                    (dec("-30"), vec![other]),
+                ],
+                ["810", "59", "869"],
+            ),
         ] {
             let order = new_order(&mut tx, &world).await;
+            if goods.is_empty() {
+                super::lines::product_line(&mut tx, &order, package.ids()[0], 1).await;
+            }
             for (price, taxes) in &goods {
                 line(&mut tx, &order, 1, price, taxes, of(desk)).await;
             }

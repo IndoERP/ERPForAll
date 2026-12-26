@@ -395,6 +395,18 @@ async fn configure(
     line.write_base(tx, values).await
 }
 
+/// `net`, the price of a package line less its discount, over the components.
+pub(crate) fn part_amounts(
+    data: &Snapshot,
+    net: Decimal,
+    rounding: Decimal,
+) -> Result<Vec<Decimal>> {
+    let weights: Vec<_> = data.parts.iter().map(|part| part.weight).collect();
+    let rounded = erp_sdk::money::Increment::new(rounding)?
+        .quantize(net, erp_sdk::money::RoundingMode::HalfAwayFromZero)?;
+    erp_addon_product::bundle::allocate(rounded, &weights, rounding)
+}
+
 /// Allocated component prices, expressed per component unit before component-specific taxes.
 pub(crate) fn unit_prices(
     data: &Snapshot,
@@ -410,11 +422,7 @@ pub(crate) fn unit_prices(
         mul(price, count)?,
         Decimal::ONE - discount / Decimal::from(100),
     )?;
-    let weights: Vec<_> = data.parts.iter().map(|part| part.weight).collect();
-    let rounded = erp_sdk::money::Increment::new(rounding)?
-        .quantize(net, erp_sdk::money::RoundingMode::HalfAwayFromZero)?;
-    let allocations = erp_addon_product::bundle::allocate(rounded, &weights, rounding)?;
-    allocations
+    part_amounts(data, net, rounding)?
         .into_iter()
         .zip(&data.parts)
         .map(|(amount, part)| {

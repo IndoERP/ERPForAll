@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
 use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
-use erp_sdk::serde_json::json;
+use erp_sdk::serde_json::{Value as Json, json};
 use erp_sdk::{Command, Operation};
 
 use crate::order::{SaleOrder, strip_default_context};
@@ -33,7 +33,8 @@ pub fn compute_global_discount(untaxed_amount: Decimal, percent: Decimal) -> Res
 
 /// What the lines of an order cost for each set of taxes, line discounts taken off. Like the unit
 /// prices, and the price of a discount line, it contains the taxes that are included in prices.
-/// A fixed tax per unit is left out of the set: a lower price does not lower it.
+/// A picked package counts component by component, as it is taxed. A fixed tax per unit is left out
+/// of the set: a lower price does not lower it.
 pub(crate) async fn price_by_taxes(
     tx: &mut Transaction,
     order_id: i64,
@@ -46,7 +47,8 @@ pub(crate) async fn price_by_taxes(
                     ARRAY(SELECT t.id::int8 FROM account_tax_sale_order_line_rel r \
                           JOIN account_tax t ON t.id = r.account_tax_id \
                           WHERE r.sale_order_line_id = l.id AND t.amount_type <> 'fixed' \
-                          ORDER BY t.id) \
+                          ORDER BY t.id), \
+                    l.bundle_snapshot \
              FROM sale_order_line l \
              WHERE l.order_id = $1 AND l.display_type IS NULL \
                AND NOT COALESCE(l.is_downpayment, false) ORDER BY l.id",
@@ -56,12 +58,28 @@ pub(crate) async fn price_by_taxes(
     let mut prices = BTreeMap::new();
     for row in rows {
         let price: Decimal = row.try_get(0).map_err(failed)?;
-        let total: &mut Decimal = prices
-            .entry(row.try_get::<_, Vec<i64>>(1).map_err(failed)?)
-            .or_default();
-        *total = total
-            .checked_add(increment.quantize(price, CURRENCY_ROUNDING_MODE)?)
-            .ok_or_else(|| Error::validation("Discount calculation overflowed."))?;
+        let taxes: Vec<i64> = row.try_get(1).map_err(failed)?;
+        let package = match row.try_get::<_, Option<Json>>(2).map_err(failed)? {
+            Some(data) if !data.is_null() => crate::bundle::snapshot(&Cell::Json(Arc::new(data)))?,
+            _ => None,
+        };
+        let shares = match package.filter(|data| data.mode == "pick") {
+            Some(data) => crate::bundle::part_amounts(&data, price, data.rounding)?
+                .into_iter()
+                .zip(&data.parts)
+                .map(|(price, part)| {
+                    let own = taxes.iter().filter(|tax| part.taxes.contains(tax));
+                    (own.copied().collect(), price)
+                })
+                .collect(),
+            None => vec![(taxes, price)],
+        };
+        for (taxes, price) in shares {
+            let total: &mut Decimal = prices.entry(taxes).or_default();
+            *total = total
+                .checked_add(increment.quantize(price, CURRENCY_ROUNDING_MODE)?)
+                .ok_or_else(|| Error::validation("Discount calculation overflowed."))?;
+        }
     }
     Ok(prices)
 }
