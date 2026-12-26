@@ -534,6 +534,7 @@ async fn exercise(tx: &mut Transaction) -> Result<()> {
     Ok(())
 }
 
+#[allow(dead_code, reason = "shared installation fixture")]
 mod installed;
 
 #[test]
