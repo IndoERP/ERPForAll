@@ -82,7 +82,7 @@ Posting checks the remaining quantities and amounts again after approval, includ
 1. Navigate to **Accounting → Vendors → Bills** and click **New** (or create a draft bill directly from a confirmed Purchase Order—see [Purchasing and Receipts](buy-and-receive.md)).
 2. Select the **Vendor**, enter the **Bill Date** and vendor invoice **Reference**, and verify the **Journal** and **Accounting Date**.
 3. Add expense or inventory lines under **Invoice Lines**, verify purchase taxes and total, click **Save**, and click **Confirm** to post (assigning a sequence such as `BILL/2026/11/0021`).
-4. Click **Register Payment** when paying the vendor to post the outgoing payment and update the bill status to **PAID**.
+4. Click **Register Payment** when paying the vendor to post the outgoing payment and update the bill status to **PAID**. The payment goes to the **Recipient Bank** of the bill, which you can change in the dialog. Bills of one vendor that name different bank accounts get one payment per account.
 
 ![A posted Vendor Bill records the payable liability and exposes Register Payment and vendor refund actions.](../assets/user-manual/accounting/vendor-bill-posted.webp)
 

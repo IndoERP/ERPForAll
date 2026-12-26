@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The Register Payment dialog on a full install: the Register Payment button of an invoice, what
 //! the dialog proposes, a partial payment that leaves the rest due, one grouped payment for several
-//! documents of a customer (a credit note netted), one payment per document when not grouped, and
-//! the refusals by name.
+//! documents of a customer (a credit note netted), one payment per document when not grouped, the
+//! recipient bank account of each payment, and the refusals by name.
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -672,6 +672,176 @@ async fn separate_body() {
     for doc in [&one, &two] {
         assert_eq!(string(doc, &mut tx, "payment_state").await, "paid");
     }
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+#[test]
+fn the_money_goes_to_the_recipient_bank_account_of_each_bill() {
+    big_stack(recipient_body);
+}
+
+async fn recipient_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    bank_journal(&mut tx, company, "BNK6").await;
+    let accounts = tx
+        .env()
+        .records("res.partner.bank")
+        .unwrap()
+        .create(
+            &mut tx,
+            ["VENDOR-A", "VENDOR-B"]
+                .map(|number| {
+                    RawVals::new()
+                        .set_cell("partner_id", Cell::Id(b.vendor))
+                        .set_cell("account_number", text(number))
+                })
+                .to_vec(),
+        )
+        .await
+        .unwrap();
+    let [first, second]: [i64; 2] = accounts.ids().try_into().unwrap();
+    let bill = async |tx: &mut Transaction, amount: &str, account: i64| {
+        let vals = RawVals::new().set_cell("partner_bank_id", Cell::Id(account));
+        let day = d(2024, 1, 10);
+        posted_document(tx, &b, "in_invoice", b.vendor, amount, day, vals).await
+    };
+    // the amount and the recipient bank account of the payments made after `known`
+    let made = async |tx: &mut Transaction, known: &Records| -> Vec<(Decimal, Cell)> {
+        let mut found = Vec::new();
+        for id in all_payments(tx, company).await.ids() {
+            if known.ids().contains(&id) {
+                continue;
+            }
+            let payment = payments(tx, company).browse([id]).unwrap();
+            found.push((
+                decimal(&payment, tx, "amount").await,
+                payment.cell(tx, "partner_bank_id").await.unwrap(),
+            ));
+        }
+        found.sort_by_key(|(amount, _)| *amount);
+        found
+    };
+
+    // grouped, the bills of two accounts make two payments; the credit note lowers the highest
+    let documents = [
+        bill(&mut tx, "1000", first).await,
+        bill(&mut tx, "2000", second).await,
+        bill(&mut tx, "500", first).await,
+        posted_invoice(&mut tx, &b, "in_refund", b.vendor, "300", d(2024, 1, 12)).await,
+    ];
+    let known = all_payments(&mut tx, company).await;
+    let all: Vec<&Records> = documents.iter().collect();
+    let grouped = dialog(&mut tx, company, &all, RawVals::new()).await;
+    assert_eq!(decimal(&grouped, &mut tx, "amount_due").await, num("3200"));
+    assert_eq!(
+        grouped.cell(&mut tx, "single_payment").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(
+        grouped.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Null
+    );
+    pay(&grouped, &mut tx).await.unwrap();
+    assert_eq!(
+        made(&mut tx, &known).await,
+        [
+            (num("1500"), Cell::Id(first)),
+            (num("1700"), Cell::Id(second))
+        ]
+    );
+    for document in &documents {
+        assert_eq!(string(document, &mut tx, "payment_state").await, "paid");
+    }
+
+    // one payment: the dialog shows the account of the bill, and the user may change or empty it
+    for (chosen, paid_to) in [
+        (None, Cell::Id(first)),
+        (Some(Cell::Id(second)), Cell::Id(second)),
+        (Some(Cell::Null), Cell::Null),
+    ] {
+        let single = bill(&mut tx, "100", first).await;
+        let known = all_payments(&mut tx, company).await;
+        let mut vals = RawVals::new();
+        if let Some(chosen) = chosen {
+            vals.insert("partner_bank_id".into(), chosen);
+        }
+        let one = dialog(&mut tx, company, &[&single], vals).await;
+        assert_eq!(one.cell(&mut tx, "partner_bank_id").await.unwrap(), paid_to);
+        pay(&one, &mut tx).await.unwrap();
+        assert_eq!(made(&mut tx, &known).await, [(num("100"), paid_to)]);
+    }
+
+    // one payment per bill: each to the account of its bill
+    let apart = [
+        bill(&mut tx, "10", first).await,
+        bill(&mut tx, "20", second).await,
+    ];
+    let known = all_payments(&mut tx, company).await;
+    let separate = RawVals::new().set_cell("group_payment", Cell::Bool(false));
+    let separate = dialog(&mut tx, company, &[&apart[0], &apart[1]], separate).await;
+    pay(&separate, &mut tx).await.unwrap();
+    assert_eq!(
+        made(&mut tx, &known).await,
+        [(num("10"), Cell::Id(first)), (num("20"), Cell::Id(second))]
+    );
+    // a confirmed payment keeps the account its money went to
+    let confirmed = all_payments(&mut tx, company).await;
+    let confirmed = confirmed.browse([confirmed.ids()[0]]).unwrap();
+    let error = tx
+        .savepoint(async |tx| {
+            confirmed
+                .write(
+                    tx,
+                    RawVals::new().set_cell("partner_bank_id", Cell::Id(first)),
+                )
+                .await
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("partner_bank_id is not possible"),
+        "{}",
+        error.message()
+    );
+
+    // nothing is sent to an archived account: the dialog leaves it out and Confirm refuses it
+    let late = bill(&mut tx, "30", first).await;
+    accounts
+        .browse([first])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("active", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    let one = dialog(&mut tx, company, &[&late], RawVals::new()).await;
+    assert_eq!(
+        one.cell(&mut tx, "partner_bank_id").await.unwrap(),
+        Cell::Null
+    );
+    let chosen = RawVals::new().set_cell("partner_bank_id", Cell::Id(first));
+    let archived = dialog(&mut tx, company, &[&late], chosen).await;
+    let error = pay(&archived, &mut tx).await.unwrap_err();
+    assert!(
+        error
+            .message()
+            .starts_with("The recipient bank account VENDOR-A of the payment of")
+            && error
+                .message()
+                .contains("is archived: choose an active one"),
+        "{}",
+        error.message()
+    );
+    assert_eq!(string(&late, &mut tx, "payment_state").await, "not_paid");
     tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();
