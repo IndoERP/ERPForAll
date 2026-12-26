@@ -26,6 +26,10 @@ company. Give a `partner_id` to link an existing contact instead, for example fo
 portal account. The upgrade to base 1.39 does the same for the active users of an existing
 database. The field stays nullable: archived users from before and the superuser have none.
 
+The contact follows its user: when the user's name or email address changes, the contact takes
+over the new value if it still held the old one. A contact with a value of its own keeps it, and a
+change of the contact never reaches the user. A blank name gives the contact the user's login.
+
 The real base manifest loads groups before capabilities and loads the main company after
 currencies. Native policy identifiers are `base.group_user`, `base.group_user_regular`,
 `base.group_portal`, `base.group_public`, `base.group_erp_manager`,

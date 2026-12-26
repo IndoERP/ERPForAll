@@ -790,7 +790,7 @@ impl ResUsersAccess {
     }
 
     /// See `create`; also the rules that depend on `active`, and
-    /// archiving ends the users' sessions.
+    /// archiving ends the users' sessions. The users' contacts follow a new name or email address.
     #[method(override, sealed)]
     async fn write(
         this: &RecordSet<ResUsers>,
@@ -842,7 +842,15 @@ impl ResUsersAccess {
         let active = vals.contains("active");
         let archives = crate::res_users_auth::archives(&vals);
         let renamed = crate::res_users_auth::renamed(this.as_records(), tx, &vals).await?;
+        let identities = if ["name", "login", "email"].iter().any(|f| vals.contains(f)) {
+            Some(crate::res_users_partner::identities(this.as_records(), tx).await?)
+        } else {
+            None
+        };
         sup.call(tx, this.as_records(), (vals,)).await?;
+        if let Some(before) = identities {
+            crate::res_users_partner::follow(this.as_records(), tx, before).await?;
+        }
         if lifecycle {
             crate::company_lifecycle::check_users(tx, this.as_records()).await?;
         }
