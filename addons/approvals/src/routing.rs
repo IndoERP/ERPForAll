@@ -47,8 +47,7 @@ fn route(model: &str, method: &str) -> Result<&'static str> {
 pub(crate) async fn validate_policies(tx: &mut Transaction, records: &Records) -> Result<()> {
     tx.flush_model(records.model_id()).await?;
     let rows=tx.query("SELECT p.id,p.active,p.review_mode,p.model,p.method,p.company_id,p.applies_when,p.review_steps,
-        p.principal_kind='user' AND p.effect='write' AND p.outcome='approve',
-        EXISTS(SELECT FROM ir_approval_request r WHERE r.document_policy_id=p.id AND r.state IN ('pending','approved'))
+        p.principal_kind='user' AND p.effect='write' AND p.outcome='approve'
         FROM ir_approval_policy p WHERE p.id=ANY($1::bigint[])",&[&records.ids()]).await?;
     for row in rows {
         let id: i64 = row.try_get(0).map_err(db)?;
@@ -61,11 +60,6 @@ pub(crate) async fn validate_policies(tx: &mut Transaction, records: &Records) -
         let method = row.try_get::<_, Option<&str>>(4).map_err(db)?.unwrap_or("");
         let company: Option<i64> = row.try_get(5).map_err(db)?;
         let when = row.try_get::<_, Option<&str>>(6).map_err(db)?.unwrap_or("");
-        if !active && row.try_get::<_, bool>(9).map_err(db)? {
-            return Err(Error::validation(
-                "Finish or withdraw outstanding document reviews before archiving their workflow.",
-            ));
-        }
         if mode == "native" {
             if active {
                 crate::native::check_operation_policy(tx, records.env(), id).await?;
@@ -118,6 +112,21 @@ pub(crate) async fn validate_policies(tx: &mut Transaction, records: &Records) -
         }
     }
     Ok(())
+}
+
+/// Close the open document reviews of workflows that are being archived or replaced. Their
+/// documents stay drafts and can be submitted again; signatures stay in the history. The caller
+/// locks the requests before the policy, the order in which a confirmation takes them.
+pub(crate) async fn close_reviews(tx: &mut Transaction, policies: &Records) -> Result<()> {
+    policies.check_access(tx, Operation::Write).await?;
+    tx.execute(
+        "UPDATE ir_approval_request SET state='cancelled',automatic_action=NULL,decider_id=$2,
+           cancellation_reason='Workflow replaced or archived'
+         WHERE document_policy_id=ANY($1::bigint[]) AND state IN ('pending','approved')",
+        &[&policies.ids(), &policies.env().uid()],
+    )
+    .await?;
+    documents::invalidate(tx).await
 }
 
 pub async fn enabled(

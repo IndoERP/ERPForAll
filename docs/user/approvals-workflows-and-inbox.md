@@ -93,7 +93,7 @@ Numbers refer to the ordered steps starting at 1, before conditions filter the r
 <a id="workflow-lifecycle"></a>
 ## Change a rule without losing work
 
-**Create revision** copies a workflow into a draft. The current version remains active until publication succeeds. Finish or withdraw outstanding document reviews before replacing or archiving their policy. Archiving an operation policy expires incomplete technical requests. Reactivation keeps past decisions in history.
+**Create revision** copies a workflow into a draft. The current version remains active until publication succeeds. Publishing a revision or archiving a workflow closes its open document reviews, also those with signatures. The documents stay as they are and their requesters submit them again. The closed reviews and signatures stay in the history. To avoid double work, let reviewers finish urgent documents first. Archiving an operation policy expires incomplete technical requests. Reactivation keeps past decisions in history.
 
 Switching off an optional fixed route changes new submissions only. A pending native document keeps its original controls. Do not uninstall an addon to switch off a company setting. After upgrading, check overlapping technical policies before enabling a document route. A broad operation rule may already cover the method.
 
