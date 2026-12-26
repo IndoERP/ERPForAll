@@ -1334,6 +1334,7 @@ fn server_orm_builder(
         .require_job_kinds(erp_addon_documents::job_kinds())
         .require_job_kinds(erp_addon_sign::job_kinds())
         .require_job_kinds(erp_addon_erx::job_kinds())
+        .require_job_kinds(erp_addon_purchase_mail::job_kinds())
         .require_job_kinds(crate::smtp::probe::job_kinds())
         .require_job_kinds(crate::impex::batch::job_kinds())
         .wasm_methods(wasm_methods)

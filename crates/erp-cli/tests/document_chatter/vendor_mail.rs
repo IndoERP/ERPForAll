@@ -316,3 +316,126 @@ fn a_vendor_is_emailed_the_request_the_order_and_one_reminder() {
         shop.db.cleanup().await.unwrap();
     });
 }
+
+const REMINDER: &str = "purchase_mail.receipt_reminder";
+
+/// Run every due reminder job once, as the server's job runner does.
+async fn run_reminders(served: &Orm) -> usize {
+    let runner = erp_orm::jobs::JobRunner::builder(
+        served.clone(),
+        erp_security::jobs::SecurityJobPrincipalResolver,
+    )
+    .exclude_elevated()
+    .build()
+    .unwrap();
+    let mut ran = 0;
+    for job in runner.claim(16).await.unwrap() {
+        if job.kind().name == REMINDER {
+            runner.run_claimed(job).await.unwrap();
+            ran += 1;
+        }
+    }
+    ran
+}
+
+/// Hours until the reminder job of an order runs, and none when it has no job.
+async fn next_look(tx: &mut Transaction, order: &Records) -> Option<f64> {
+    let key = format!("order:{}", order.ids()[0]);
+    let rows = tx
+        .query(
+            "SELECT (extract(epoch FROM run_after - clock_timestamp()) / 3600)::float8
+               FROM erp_job WHERE kind = $1 AND dedup_key = $2 AND state <> 'dead'",
+            &[&REMINDER, &key],
+        )
+        .await
+        .unwrap();
+    assert!(rows.len() < 2, "one job per order");
+    rows.first().map(|row| row.get(0))
+}
+
+#[test]
+fn an_order_that_asks_for_it_reminds_its_vendor_once_before_the_goods_are_due() {
+    run(async {
+        let shop = shop().await;
+        let served = served_orm(&shop.orm, &shop.db).await;
+        let ask = |days: i32| {
+            RawVals::new()
+                .set_cell("receipt_reminder_email", Cell::Bool(true))
+                .set_cell("reminder_date_before_receipt", Cell::Int(days))
+        };
+        let mut tx = shop.begin(&served).await;
+        let due = shop.order(&mut tx, shop.vendor, 2, ask(3)).await;
+        let early = shop.order(&mut tx, shop.vendor, 10, ask(3)).await;
+        let late = shop.order(&mut tx, shop.vendor, -2, ask(3)).await;
+        let silent = shop.order(&mut tx, shop.silent, 2, ask(3)).await;
+        let received = shop.order(&mut tx, shop.vendor, 2, ask(3)).await;
+        let unasked = shop.order(&mut tx, shop.vendor, 2, RawVals::new()).await;
+        for order in [&due, &early, &late, &silent, &received, &unasked] {
+            assert_eq!(next_look(&mut tx, order).await, None);
+            let () = order.call(&mut tx, "button_confirm", ()).await.unwrap();
+        }
+        assert_eq!(next_look(&mut tx, &unasked).await, None);
+        let lines = received.related(&mut tx, "order_line").await.unwrap();
+        tx.execute(
+            "UPDATE purchase_order_line SET qty_received = product_qty, qty_received_method = 'manual'
+              WHERE id = ANY($1)",
+            &[&lines.ids()],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(run_reminders(&served).await, 5);
+        // the due reminder is gone; the others were looked at and are not due again today
+        assert_eq!(run_reminders(&served).await, 0);
+
+        let mut tx = shop.begin(&served).await;
+        let env = tx.env();
+        let again = |order: &Records| {
+            env.records("purchase.order")
+                .unwrap()
+                .browse(order.ids())
+                .unwrap()
+        };
+        let reminded = "mail_reminder_confirmed";
+        for (order, mailed, waits) in [
+            (&due, 1, false),
+            (&early, 0, true),
+            (&late, 0, true),
+            (&silent, 0, true),
+            (&received, 0, false),
+            (&unasked, 0, false),
+        ] {
+            let order = again(order);
+            assert_eq!(mails(&mut tx, &order).await.len(), mailed);
+            let flag = value(&mut tx, &order, reminded).await;
+            assert_eq!(flag, Cell::Bool(mailed == 1));
+            let next = next_look(&mut tx, &order).await;
+            assert_eq!(next.is_some(), waits);
+            assert!(next.is_none_or(|hours| hours > 23.0), "{next:?}");
+            // a second look sends nothing more
+            let look: bool = order.call(&mut tx, "_remind_when_due", ()).await.unwrap();
+            assert_eq!(look, waits);
+            assert_eq!(mails(&mut tx, &order).await.len(), mailed);
+        }
+        // asked for after the confirmation, and brought forward
+        for order in [&unasked, &early] {
+            let order = again(order);
+            order.write(&mut tx, ask(12)).await.unwrap();
+            let next = next_look(&mut tx, &order).await.unwrap();
+            assert!(next < 1.0, "{next}");
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert_eq!(run_reminders(&served).await, 2);
+        let mut tx = shop.begin(&served).await;
+        for order in [&unasked, &early] {
+            assert_eq!(mails(&mut tx, order).await.len(), 1);
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(served);
+        drop(shop.orm);
+        shop.db.cleanup().await.unwrap();
+    });
+}

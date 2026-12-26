@@ -14,6 +14,9 @@ erp_sdk::addon!(
     depends = ["base", "purchase", "mail"]
 );
 
+mod reminder;
+pub use reminder::job_kinds;
+
 use erp_addon_mail::external_compose::{self, DocumentPdf, Draft};
 use erp_addon_mail::{MailActivityMixin, MailThread};
 use erp_addon_purchase::order::PurchaseOrder;
@@ -50,6 +53,43 @@ impl PurchaseOrderThread {
         _sup: Super,
     ) -> Result<Operation> {
         Ok(Operation::Read)
+    }
+
+    /// A confirmed order that asks for it reminds its vendor before the goods are due.
+    #[method(override)]
+    async fn _approve(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        sup.call(tx, this.as_records(), ()).await?;
+        reminder::watch(tx, this.as_records()).await
+    }
+
+    /// The same when the reminder is asked for on an order that is confirmed already.
+    #[method(override)]
+    async fn write(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+        vals: RawVals,
+        sup: Super,
+    ) -> Result<()> {
+        let asked = vals.contains("receipt_reminder_email")
+            || vals.contains("reminder_date_before_receipt");
+        sup.call(tx, this.as_records(), (vals,)).await?;
+        if asked && !this.as_records().is_empty() {
+            reminder::watch(tx, this.as_records()).await?;
+        }
+        Ok(())
+    }
+
+    /// One daily look of the reminder job at its order.
+    #[method]
+    async fn _remind_when_due(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+    ) -> Result<bool> {
+        reminder::remind_when_due(tx, this).await
     }
 
     /// Queues the approved text with the PDF of the request, or of the order once it is
@@ -158,5 +198,5 @@ impl PurchaseOrderThread {
 }
 
 fn db(error: impl std::error::Error + Send + Sync + 'static) -> Error {
-    Error::db("Could not read the expected arrival of a purchase order.").with_source(error)
+    Error::db("Could not read the receipt reminder of a purchase order.").with_source(error)
 }
