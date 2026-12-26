@@ -105,6 +105,11 @@ fn non_recoverable_tax_follows_goods_to_stock_and_back_but_leaves_services_in_ex
                 false,
             )
             .await;
+        // Retrying after a lost reply must not clear the same tax twice.
+        let retry = tx
+            .savepoint(async |tx| bill.call::<_, ()>(tx, "action_post", ()).await)
+            .await;
+        assert!(retry.is_err());
         b.balances(
             &mut tx,
             [
@@ -130,6 +135,9 @@ fn non_recoverable_tax_follows_goods_to_stock_and_back_but_leaves_services_in_ex
             ],
         )
         .await;
+        b.deliver(&mut tx, &receipt).await;
+        assert_eq!(posted(&mut tx, b.stock).await, whole(333_000));
+        assert_eq!(posted(&mut tx, b.cost).await, whole(111_000));
     });
 }
 
