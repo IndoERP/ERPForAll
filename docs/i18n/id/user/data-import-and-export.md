@@ -8,7 +8,7 @@ kind: "task"
 module: "web"
 version: "next"
 lang: "id"
-source_hash: "a2441b1367d589ab4bdf3792676b55987336acedd4cf90db49270cc86e029e9a"
+source_hash: "a85de276f118a19a8cb406ace46a8a5aa76ca2ae01e4787cbf68b9db2a76a7cc"
 models: []
 rpc: []
 spec_ids: []
@@ -77,7 +77,24 @@ Jika berkas tetap mengantre, minta administrator memastikan pekerja latar belaka
 <a id="open-orders-at-the-cut-over"></a>
 ## Pesanan terbuka saat berpindah sistem
 
-Untuk pesanan penjualan yang baru terkirim atau tertagih sebagian, riwayat pengiriman dan faktur sebelumnya tidak dapat ikut diimpor. Masukkan hanya bagian yang masih harus dikerjakan.
+Administrator migrasi dapat memulihkan pesanan penjualan terbuka yang memiliki satu pengiriman langsung
+yang sudah selesai dan satu atau beberapa faktur yang sudah diposting. Setiap baris harus berisi barang stok
+tanpa pelacakan lot atau nomor seri. Jumlah terkirim dan tertagih harus sama dan lebih dari nol pada setiap baris.
+Pertahankan kebijakan penagihan asli tiap baris. Setidaknya satu baris masih harus memiliki sisa untuk dikirim.
+Jalur ini tidak mendukung retur, paket produk, nota kredit, uang muka, atau persetujuan lokal sebelumnya.
+
+Gunakan **Trade History Migration** dengan **Sales Inventory** terpasang. Saat memanggil `restore_invoiced_sale`,
+sertakan identitas dan bukti asli, nilai `sale` untuk `state`, nilai `true` untuk `source_has_stock_moves`,
+daftar `transfers` dan `invoices`, serta `invoice_policy` bernilai `order` atau `delivery` pada setiap baris.
+Jika permintaan diulang dengan bukti yang sama, sistem mengembalikan tanda terima yang sama.
+Pesanan hasil pemulihan tidak terkunci. Pemulihan tidak membuat reservasi, pengiriman, atau faktur baru.
+Setelah memeriksa pesanan, pilih **Create Delivery** untuk menyiapkan sisa barang.
+Kebijakan penagihan menentukan kapan sisa barang dapat ditagih.
+
+Misalnya, jika enam dari sepuluh unit sudah dikirim dan ditagih, pulihkan pesanan berisi sepuluh unit
+dan tautkan enam unit ke dokumen asal. **Create Delivery** akan menyiapkan empat unit.
+
+Jika bukti belum lengkap atau pesanan tidak memenuhi persyaratan tersebut, cukup impor sisanya.
 
 1. Impor penawaran baru untuk jumlah yang belum dikirim. Masukkan nomor pesanan lama di **Customer Reference** lalu konfirmasi pesanan. Untuk pesanan pembelian, masukkan jumlah yang belum diterima dan gunakan **Vendor Reference**.
 2. Jangan masukkan jumlah yang sudah dikirim atau diterima. Stok awal sudah mencerminkannya sehingga memasukkannya lagi akan menggandakan perpindahan dan penagihan.
