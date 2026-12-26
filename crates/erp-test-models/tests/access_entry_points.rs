@@ -1208,6 +1208,11 @@ fn stored_value_open_sites_are_listed() {
 /// leave the engine. replaces them with scoped elevation blocks where it can.
 const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
+        "ai_base/implementation.rs::assigned_owner",
+        1,
+        "Counts whether the colleague the caller assigned works in the project's company. Only a refusal leaves the check; the caller may not read other user accounts.",
+    ),
+    (
         "erx/work/inbox.rs::scan",
         1,
         "Maintain internal case history for company documents visible to the caller. Case actions recheck write access and lock the source document.",
@@ -1906,6 +1911,11 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
         "base/res_users.rs::check_user_types",
         1,
         "reads the name of an offending user for the user-type constraint error (the reference ERP reads it as the superuser inside the constraint)",
+    ),
+    (
+        "base/res_users.rs::web_name_search",
+        1,
+        "the user picker of an internal user, who may read no other user: finds the active internal users of the caller's active companies by name and returns only their id and name; a requested field or a condition that would tell more is refused before the elevation",
     ),
     (
         "base/res_users_partner.rs::follow",

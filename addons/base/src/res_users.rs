@@ -28,6 +28,9 @@
 //! - **Self-service.** A user who is neither in `base.group_system` nor superuser may
 //!   write on their own record only the fields declared `user_writeable`, enforced
 //!   by a `#[field_access]` override of the model's field mask.
+//! - **Colleagues.** Only administrators read other users. An internal user still finds the
+//!   active internal users of their companies by name, to hand work to them: `web_name_search`
+//!   gives the name and nothing else.
 //! - **Default company.** `company_id` is required by rule,
 //!   not by a NOT NULL column (the bootstrap inserts the superuser before any company exists):
 //!   `default_get` defaults it, and `company_ids`, to the environment's
@@ -621,6 +624,17 @@ pub async fn ensure_an_administrator(tx: &mut Transaction) -> Result<()> {
     Ok(())
 }
 
+/// Whether a condition's value is made of ids and flags alone: a text would search the names of the
+/// records behind the field, a sub-domain their other fields.
+fn is_id_or_flag(value: &DomainValue) -> bool {
+    match value {
+        DomainValue::Bool(_) | DomainValue::Int(_) => true,
+        DomainValue::List(items) => items.iter().all(is_id_or_flag),
+        DomainValue::Set(items) => items.iter().all(is_id_or_flag),
+        _ => false,
+    }
+}
+
 #[methods(ResUsers)]
 impl ResUsersAccess {
     /// The user's groups and every group they imply.
@@ -936,6 +950,56 @@ impl ResUsersAccess {
             ensure_an_administrator(tx).await?;
         }
         membership.finish(tx, &target_ids).await
+    }
+
+    /// The picker of every field that names a user. An internal user may read no other user, yet
+    /// hands work to colleagues: the search runs with full rights over the active internal users
+    /// of the caller's companies and gives their names. What would tell more of them, a field or
+    /// a condition on their login or email address, is refused.
+    #[method(override, sealed)]
+    async fn web_name_search(
+        this: &RecordSet<ResUsers>,
+        tx: &mut Transaction,
+        mut args: erp_sdk::web::WebNameSearch,
+        sup: Super,
+    ) -> Result<Vec<Value>> {
+        let env = this.env();
+        if env.is_superuser()
+            || !tx.has_group(env, GROUP_USER).await?
+            || tx.has_group(env, GROUP_SYSTEM).await?
+        {
+            return sup.call(tx, this.as_records(), (args,)).await;
+        }
+        let shown = args
+            .specification
+            .names()
+            .all(|field| matches!(field, "id" | "display_name"));
+        let asked = args
+            .domain
+            .iter_conditions()
+            .filter_map(Domain::as_condition)
+            .all(|condition| {
+                matches!(
+                    condition.field_expr(),
+                    "id" | "active" | "share" | "company_ids"
+                ) && is_id_or_flag(condition.value())
+            });
+        if !shown || !asked {
+            return Err(Error::access(
+                "You can look up other users by name only. Ask an administrator for their other \
+                 details.",
+            ));
+        }
+        let companies: Vec<i64> = env
+            .companies()?
+            .iter()
+            .map(|company| company.get())
+            .collect();
+        args.domain = args.domain
+            & Domain::field("active")?.eq(true)
+            & Domain::field("share")?.eq(false)
+            & Domain::field("company_ids")?.in_(companies);
+        sup.call(tx, &this.as_records().sudo(true), (args,)).await
     }
 
     #[method(sealed)]

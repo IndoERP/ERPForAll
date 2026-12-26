@@ -14,7 +14,7 @@ mod users_support;
 
 use std::sync::Arc;
 
-use company_rows_support::UserKind::Internal;
+use company_rows_support::UserKind::{External, Internal};
 use company_rows_support::fixture_user;
 use erp_orm::{Orm, PolicyProvider, UserId};
 use erp_sdk::{Error, ErrorKind, Operation, Transaction, Value};
@@ -630,6 +630,177 @@ async fn only_who_may_manage_a_protected_account_reaches_the_address_of_its_cont
     drop(tx);
     let sql = "SELECT count(*) FROM res_partner WHERE id = $1 AND email = 'keeper@example.test'";
     assert_eq!(one(&client, sql, &[&contact]).await, 1);
+    drop(client);
+    h.cleanup().await.unwrap();
+}
+
+/// The picker of every field that names a user: an employee finds the active internal users of the
+/// own companies by name and learns nothing else of them. Reading the accounts stays with
+/// administrators, and so does the picker over all of them.
+#[tokio::test]
+async fn internal_users_find_colleagues_by_name_and_nothing_else() {
+    use erp_orm::ir_default::json_to_value;
+    use erp_sdk::serde_json::json;
+
+    let h = harness().await;
+    let client = connect(&h).await;
+    let internal = group(&client, "Internal User", "base.group_user").await;
+    let system = group(&client, "Administrator", "base.group_system").await;
+    let portal = group(&client, "Portal", "base.group_portal").await;
+    let users_model = model(&client, "res.users", "User").await;
+    company_rows_support::insert_generated(&client, h.registry(), &["res.users"]).await;
+    // the two rows that base ships
+    let own = Some("[('id', '=', user.id)]");
+    access(&client, "administrators", users_model, system, "crud", None).await;
+    access(&client, "own account", users_model, internal, "r", own).await;
+    access(&client, "own portal account", users_model, portal, "r", own).await;
+    let here = company_rows_support::fixture_company(&client).await;
+    let elsewhere = one(
+        &client,
+        "INSERT INTO res_company (tz, name, currency_id, active) \
+         SELECT 'UTC', 'Elsewhere', currency_id, true FROM res_company WHERE id = $1 \
+         RETURNING id::int8",
+        &[&here],
+    )
+    .await;
+    let boss = fixture_user(&client, "Ana Boss", &[internal, system], Internal, here).await;
+    let me = fixture_user(&client, "Ana Me", &[internal], Internal, here).await;
+    let mate = fixture_user(&client, "Ana Mate", &[internal], Internal, here).await;
+    let left = fixture_user(&client, "Ana Left", &[internal], Internal, here).await;
+    let away = fixture_user(&client, "Ana Away", &[internal], Internal, elsewhere).await;
+    let guest = fixture_user(&client, "Ana Guest", &[portal], External, here).await;
+    exec(
+        &client,
+        "UPDATE res_users SET active = false WHERE id = $1",
+        &[&left],
+    )
+    .await;
+    exec(
+        &client,
+        "UPDATE res_users SET email = 'mate@example.com' WHERE id = $1",
+        &[&mate],
+    )
+    .await;
+    let orm = production_orm(&h).await;
+    let found = |rows: Value| -> Vec<(i64, String)> {
+        let Value::List(rows) = rows else {
+            panic!("a list of users")
+        };
+        let mut found: Vec<(i64, String)> = rows
+            .iter()
+            .map(|row| {
+                let row = row.dict().unwrap();
+                assert_eq!(row.len(), 2, "an id and a name, nothing else");
+                match (row.get("id").unwrap(), row.get("display_name").unwrap()) {
+                    (Value::Int(id), Value::Str(name)) => (id, name.to_string()),
+                    other => panic!("an id and a name: {other:?}"),
+                }
+            })
+            .collect();
+        found.sort_unstable();
+        found
+    };
+    let ask = |name: &str, domain| {
+        json_to_value(&json!({
+            "name": name, "specification": {"display_name": {}}, "domain": domain,
+        }))
+    };
+    let named = |ids: &[(i64, &str)]| -> Vec<(i64, String)> {
+        ids.iter().map(|(id, name)| (*id, (*name).into())).collect()
+    };
+
+    let mut tx = begin(&orm, me).await;
+    let users = tx.env().records("res.users").unwrap();
+    // the domains of the shipped pickers: none, internal users only, one company
+    for domain in [
+        json!([]),
+        json!([["share", "=", false], ["active", "=", true]]),
+        json!([["company_ids", "in", [here]]]),
+    ] {
+        let rows = users
+            .web_call(&mut tx, "web_name_search", &ask("Ana", domain))
+            .await
+            .unwrap();
+        assert_eq!(
+            found(rows),
+            named(&[(boss, "Ana Boss"), (me, "Ana Me"), (mate, "Ana Mate")])
+        );
+    }
+    // asking for another company or for archived accounts opens neither
+    for domain in [
+        json!([["company_ids", "in", [elsewhere]]]),
+        json!([["active", "=", false]]),
+        json!([["id", "=", away]]),
+        json!([["share", "=", true]]),
+    ] {
+        let rows = users
+            .web_call(&mut tx, "web_name_search", &ask("Ana", domain))
+            .await
+            .unwrap();
+        assert_eq!(found(rows), []);
+    }
+    // a condition or a column that tells more than the name is refused, whatever it would find
+    let more = [
+        ask("Ana", json!([["email", "=", "mate@example.com"]])),
+        ask("Ana", json!([["login", "ilike", "Mate"]])),
+        ask(
+            "Ana",
+            json!(["|", ["group_ids", "in", [system]], ["id", "=", 0]]),
+        ),
+        ask("Ana", json!([["company_ids", "ilike", "Else"]])),
+        ask("Ana", json!([["company_ids.name", "=", "Elsewhere"]])),
+        json_to_value(&json!({
+            "name": "Ana", "specification": {"display_name": {}, "email": {}},
+        })),
+    ];
+    for request in more {
+        let refused = users
+            .web_call(&mut tx, "web_name_search", &request)
+            .await
+            .unwrap_err();
+        assert_error(
+            &refused,
+            ErrorKind::Access,
+            "You can look up other users by name only. Ask an administrator for their other \
+             details.",
+        );
+    }
+    // the account itself stays closed
+    let refused = users
+        .browse([mate])
+        .unwrap()
+        .value(&mut tx, "email")
+        .await
+        .unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+    tx.rollback().await.unwrap();
+    drop(tx);
+
+    // an administrator picks with full rights, a portal user only the own account
+    for (caller, expected) in [
+        (
+            boss,
+            named(&[
+                (boss, "Ana Boss"),
+                (me, "Ana Me"),
+                (mate, "Ana Mate"),
+                (away, "Ana Away"),
+                (guest, "Ana Guest"),
+            ]),
+        ),
+        (guest, named(&[(guest, "Ana Guest")])),
+    ] {
+        let mut tx = begin(&orm, caller).await;
+        let rows = tx
+            .env()
+            .records("res.users")
+            .unwrap()
+            .web_call(&mut tx, "web_name_search", &ask("Ana", json!([])))
+            .await
+            .unwrap();
+        assert_eq!(found(rows), expected);
+        tx.rollback().await.unwrap();
+    }
     drop(client);
     h.cleanup().await.unwrap();
 }

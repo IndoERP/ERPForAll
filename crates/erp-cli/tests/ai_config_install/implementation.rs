@@ -361,6 +361,83 @@ fn scoped_project_resumes_and_import_receipt_is_atomic() {
         wrong.rollback().await.unwrap();
         drop(wrong);
 
+        // a consultant who reads no other account names a colleague as the project lead, and
+        // nobody of another company
+        let mut roles = orm.begin_with(admin, context.clone()).await.unwrap();
+        let group: i64 = roles
+            .query(
+                "SELECT res_id::int8 FROM ir_model_data \
+                 WHERE module='ai_base' AND name='group_implementation'",
+                &[],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let real = |id: i64| erp_sdk::RecId::from_real(id).unwrap();
+        let accounts = roles.env().records("res.users").unwrap();
+        accounts
+            .browse([users[3].get()])
+            .unwrap()
+            .write(
+                &mut roles,
+                RawVals::new().set_commands("group_ids", [Command::link(real(group))]),
+            )
+            .await
+            .unwrap();
+        let outsider = accounts
+            .sudo(true)
+            .create(
+                &mut roles,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Outsider".into()))
+                        .set_cell("login", Cell::Str("implementation-outsider".into()))
+                        .set_cell("company_id", Cell::Id(other_company))
+                        .set_commands("company_ids", [Command::set([real(other_company)])])
+                        .set_commands("group_ids", [Command::set([real(group)])]),
+                ],
+            )
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        roles.commit().await.unwrap();
+        drop(roles);
+        let mut consultant = orm.begin_with(users[3], context.clone()).await.unwrap();
+        let led = consultant
+            .env()
+            .records("ai.implementation.project")
+            .unwrap()
+            .browse([project.int().unwrap()])
+            .unwrap();
+        led.write(
+            &mut consultant,
+            RawVals::new().set_cell("owner_id", Cell::Id(users[0].get())),
+        )
+        .await
+        .unwrap();
+        consultant.flush().await.unwrap();
+        assert_eq!(
+            led.cell(&mut consultant, "owner_id").await.unwrap(),
+            Cell::Id(users[0].get())
+        );
+        let refused = async {
+            led.write(
+                &mut consultant,
+                RawVals::new().set_cell("owner_id", Cell::Id(outsider)),
+            )
+            .await?;
+            consultant.flush().await
+        }
+        .await
+        .unwrap_err();
+        assert!(
+            refused.message().contains("belongs to the project company"),
+            "{refused}"
+        );
+        consultant.rollback().await.unwrap();
+        drop(consultant);
+
         let mut buyer = orm.begin_with(users[0], context.clone()).await.unwrap();
         let blind = buyer
             .env()

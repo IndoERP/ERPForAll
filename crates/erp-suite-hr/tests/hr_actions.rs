@@ -970,7 +970,8 @@ fn officer_fields_and_default_time_zone() {
                 &mut tx,
                 vec![
                     user("hr-admin", admin_group),
-                    user("hr-reader", user_group),
+                    user("hr-reader", user_group)
+                        .set_cell("email", Cell::Str("reader@example.com".into())),
                     user("hr-officer", officer_group)
                         .set_cell("tz", Cell::Str("Asia/Makassar".into())),
                     user("hr-officer-no-tz", officer_group),
@@ -1052,6 +1053,36 @@ fn officer_fields_and_default_time_zone() {
                 cell(&mut tx, "hr.employee", hired, "tz").await,
                 zone,
                 "user {uid}"
+            );
+            // the officer links a colleague's account by name, in the form and on saving, without
+            // reading the account: its email address is not copied to the employee
+            let changed = tx
+                .env()
+                .records("hr.employee")
+                .unwrap()
+                .web_call(
+                    &mut tx,
+                    "onchange",
+                    &erp_orm::ir_default::json_to_value(&serde_json::json!({
+                        "values": {"name": "Hired", "company_id": company, "user_id": reader},
+                        "field_names": ["user_id"],
+                        "fields_spec": {"user_id": {}, "work_email": {}},
+                    })),
+                )
+                .await
+                .unwrap();
+            let changed = erp_fields::convert::value_to_json(&changed).unwrap();
+            assert_eq!(changed["value"].get("work_email"), None, "{changed}");
+            records(&tx, "hr.employee", hired)
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("user_id", Cell::Id(reader)),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                cell(&mut tx, "hr.employee", hired, "user_id").await,
+                Cell::Id(reader)
             );
             tx.rollback().await.unwrap();
         }

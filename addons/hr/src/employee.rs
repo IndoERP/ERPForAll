@@ -1003,7 +1003,9 @@ impl HrEmployee {
         if let Cell::Id(uid) = row.cell(tx, "user_id").await? {
             let user = this.env().records("res.users")?.browse([uid])?;
             let mut vals = RawVals::new();
+            // HR links a colleague by name; only an administrator reads the account behind it
             if matches!(row.cell(tx, "work_email").await?, Cell::Null)
+                && user.has_access(tx, Operation::Read).await?
                 && let Cell::Str(email) = user.cell(tx, "email").await?
                 && !email.is_empty()
             {
