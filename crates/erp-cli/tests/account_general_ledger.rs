@@ -1213,4 +1213,18 @@ async fn rights() {
         error.message(),
         "This line is not part of this General Ledger."
     );
+    // a reader is refused for the missing right, not told what the journal holds
+    let error = tx
+        .env()
+        .records("account.journal")
+        .unwrap()
+        .browse([alt_journal])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("journal_group_id", Cell::Null),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), erp_sdk::ErrorKind::Access, "{error}");
 }

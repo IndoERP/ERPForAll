@@ -248,6 +248,7 @@ fn id_of(value: Option<RecId>) -> Option<i64> {
 /// The reports read the ledger of an entry from its journal, so moving a journal with posted
 /// entries would change the figures of every period, closed ones too.
 async fn check_ledger(tx: &mut Transaction, journals: &Records, ledger: &Cell) -> Result<()> {
+    journals.check_access(tx, Operation::Write).await?;
     let wanted = match ledger {
         Cell::Id(id) => Some(*id),
         Cell::Int(id) => Some(i64::from(*id)),
