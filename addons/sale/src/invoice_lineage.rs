@@ -470,6 +470,7 @@ impl SalesInvoiceHeader {
                 }
             }
         }
+        check_links(tx, moves.ids(), "m.id").await?;
         validate_package_posting(tx, &moves.ids()).await?;
         sup.call(tx, moves, ()).await
     }
@@ -757,7 +758,6 @@ async fn validate_package_posting(tx: &mut Transaction, moves: &[i64]) -> Result
         &[&ids],
     )
     .await?;
-    check_links(tx, moves.to_vec(), "m.id").await?;
     let violations = tx.query(
         "WITH exposure AS (
             SELECT s.id, s.product_uom_qty AS ordered, COALESCE((part->>'qty')::numeric,1) AS per,
@@ -838,12 +838,26 @@ async fn check_allocation(tx: &mut Transaction, source: &Records, slot: i64) -> 
 
 async fn check_links(tx: &mut Transaction, ids: Vec<i64>, owner: &'static str) -> Result<()> {
     // The changed owner is already authorized. Read only an incompatibility bit. Billing never receives the identity of another order.
+    // A cancelled invoice or a fully reversed charge records the old address.
+    // Never carry the exemption over to a new invoice, a relink or posting.
+    let outstanding = if matches!(owner,"o.id" | "s.id") {
+        "AND (m.state='draft' OR (m.state='posted' AND l.display_type='product' AND EXISTS (
+            SELECT 1 FROM sale_invoice_item past
+              JOIN account_move_line item ON item.id=past.invoice_item_id
+              JOIN account_move doc ON doc.id=item.move_id
+             WHERE past.sale_line_id=s.id AND doc.state='posted' AND doc.partner_id=m.partner_id
+               AND COALESCE(item.analytic_reversal_line_id,item.id)=COALESCE(l.analytic_reversal_line_id,l.id)
+            HAVING SUM(CASE doc.move_type WHEN 'out_refund' THEN -item.quantity ELSE item.quantity END)<>0
+                OR SUM(CASE doc.move_type WHEN 'out_refund' THEN -item.price_subtotal ELSE item.price_subtotal END)<>0
+                OR SUM(CASE doc.move_type WHEN 'out_refund' THEN -item.price_total ELSE item.price_total END)<>0
+        )))"
+    } else { "" };
     let query = format!("SELECT 1 FROM account_move_line l
         JOIN account_move m ON m.id = l.move_id
         JOIN sale_invoice_item link ON link.invoice_item_id=l.id JOIN sale_order_line s ON s.id=link.sale_line_id JOIN sale_order o ON o.id = s.order_id
         LEFT JOIN LATERAL jsonb_array_elements(s.bundle_snapshot->'parts') part ON (part->>'slot')::bigint=link.bundle_slot
         WHERE {owner} = ANY($1) AND (m.move_type NOT IN ('out_invoice','out_refund')
-        OR m.partner_id IS DISTINCT FROM o.partner_invoice_id
+        OR (m.partner_id IS DISTINCT FROM o.partner_invoice_id {outstanding})
         OR m.company_id IS DISTINCT FROM o.company_id OR m.currency_id IS DISTINCT FROM o.currency_id
         OR CASE WHEN s.display_type IS NOT NULL THEN
                 s.display_type NOT IN ('line_section','line_subsection','line_note')
