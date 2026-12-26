@@ -27,8 +27,8 @@ pub(crate) mod plan;
 mod removal;
 
 pub(crate) use apply::exchange::refuse_exchange_entries;
-pub use apply::{reconcile_lines, unreconcile_partials};
-pub(crate) use apply::{refresh_moves, release_moves};
+pub use apply::{pay_bank_settled_documents, reconcile_lines, unreconcile_partials};
+pub(crate) use apply::{refresh_matched, refresh_moves, release_moves};
 
 use erp_sdk::prelude::*;
 

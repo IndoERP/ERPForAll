@@ -55,6 +55,11 @@ fn a_wrong_bank_match_is_undone_and_the_transaction_matched_again() {
     accounting::big_stack(undo_a_bank_match);
 }
 
+#[test]
+fn a_refund_that_the_bank_paid_is_paid_and_not_reversed() {
+    accounting::big_stack(pay_refunds_by_bank);
+}
+
 /// A bank journal of `company` whose payments wait on the clearing account, if there is one.
 async fn bank(
     tx: &mut Transaction,
@@ -1014,6 +1019,99 @@ async fn match_registered_payments() {
         error.message().contains("matched with the bank already"),
         "{}",
         error.message()
+    );
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+async fn pay_refunds_by_bank() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = orm.begin(erp_orm::SUPERUSER_ID).await.unwrap();
+    let b = books(&mut tx, company).await;
+    let (journal, cash) = bank(&mut tx, company, "RFND", None, None).await;
+    let january = d(2024, 1, 10);
+    let env = tx.env().with_company(company).unwrap();
+    let pay = async |tx: &mut Transaction, document: &Records, amount: &str| -> Records {
+        let vals = row(d(2024, 2, 10), "Refund", amount)
+            .set_cell("journal_id", Cell::Id(journal))
+            .set_cell("matched_move_id", Cell::Id(document.ids()[0]));
+        let line = env
+            .records("account.bank.statement.line")
+            .unwrap()
+            .create(tx, vec![vals])
+            .await
+            .unwrap();
+        try_call(&line, tx, "action_reconcile_line").await.unwrap();
+        line
+    };
+    let customer = posted_invoice(&mut tx, &b, "out_refund", b.customer, "100", january).await;
+    let paid_out = pay(&mut tx, &customer, "-100").await;
+    let vendor = posted_invoice(&mut tx, &b, "in_refund", b.vendor, "80", january).await;
+    pay(&mut tx, &vendor, "80").await;
+    // an invoice settled by a credit note and the bank together
+    let invoice = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "100", january).await;
+    let credit = posted_invoice(&mut tx, &b, "out_refund", b.customer, "40", january).await;
+    let items = items_on(&mut tx, &[&invoice, &credit], b.receivable).await;
+    try_call(&items, &mut tx, "reconcile").await.unwrap();
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("60")
+    );
+    pay(&mut tx, &invoice, "60").await;
+    // a plain entry moves no money
+    let cancelled = posted_invoice(&mut tx, &b, "out_refund", b.customer, "7", january).await;
+    let entry = posted_entry(
+        &mut tx,
+        &b,
+        b.receivable,
+        b.income,
+        Some(b.customer),
+        "7",
+        january,
+    )
+    .await;
+    let items = items_on(&mut tx, &[&cancelled, &entry], b.receivable).await;
+    try_call(&items, &mut tx, "reconcile").await.unwrap();
+    assert_eq!(account_balance(&mut tx, cash).await, num("40"));
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+
+    // the upgrade repairs what earlier versions stored
+    for stored in [false, true] {
+        if stored {
+            tx.execute(
+                "UPDATE account_move SET payment_state = 'reversed' WHERE payment_state = 'paid'",
+                &[],
+            )
+            .await
+            .unwrap();
+            erp_addon_account::reconcile::pay_bank_settled_documents(
+                &mut tx,
+                &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+            )
+            .await
+            .unwrap();
+            tx.invalidate_all().await.unwrap();
+        }
+        for paid in [&customer, &vendor, &invoice] {
+            assert_eq!(string(paid, &mut tx, "payment_state").await, "paid");
+        }
+        assert_eq!(
+            string(&cancelled, &mut tx, "payment_state").await,
+            "reversed"
+        );
+    }
+    try_call(&paid_out, &mut tx, "action_unreconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(
+        string(&customer, &mut tx, "payment_state").await,
+        "not_paid"
     );
     tx.rollback().await.unwrap();
     drop(orm);

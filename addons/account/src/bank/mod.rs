@@ -1618,19 +1618,7 @@ impl AccountBankStatementLine {
             // the date is the one of the bank transaction
             post_generated_moves(tx, &move_rec).await?;
 
-            if let Some(deposit) = deposit {
-                deposit.settle(tx, line.as_records(), &item_ids[1..]).await?;
-            } else {
-                let ledger = env.records("account.move.line")?;
-                for (offset, &item) in offsets.iter().zip(&item_ids[1..]) {
-                    if !offset.settles.is_empty() {
-                        let mut matched = offset.settles.clone();
-                        matched.push(item);
-                        reconcile_lines(tx, &ledger.browse(matched)?).await?;
-                    }
-                }
-            }
-
+            // the documents ask whether the entry they are matched with books a bank transaction
             let uid = line.env().uid();
             tx.execute(
                 "UPDATE account_bank_statement_line \
@@ -1651,6 +1639,19 @@ impl AccountBankStatementLine {
                 ]),
             )
             .await?;
+            if let Some(deposit) = deposit {
+                deposit.settle(tx, line.as_records(), &item_ids[1..]).await?;
+            } else {
+                let ledger = env.records("account.move.line")?;
+                for (offset, &item) in offsets.iter().zip(&item_ids[1..]) {
+                    if !offset.settles.is_empty() {
+                        let mut matched = offset.settles.clone();
+                        matched.push(item);
+                        reconcile_lines(tx, &ledger.browse(matched)?).await?;
+                    }
+                }
+            }
+
             refresh_after_reconciliation(tx, &env, statement_id).await
         })
         .await

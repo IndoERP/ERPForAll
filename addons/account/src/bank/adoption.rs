@@ -255,7 +255,8 @@ async fn adopt_selected(
         &parents,
         Some(&["is_complete", "balance_end", "unreconciled_count"]),
     )
-    .await
+    .await?;
+    crate::reconcile::refresh_matched(tx, &claimed_moves).await
 }
 
 /// The existing bank posting owns the cash movement. A separate ledger settlement of its

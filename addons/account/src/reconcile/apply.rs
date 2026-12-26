@@ -1054,8 +1054,50 @@ async fn counterparts(tx: &mut Transaction, ids: &[i64]) -> Result<Vec<(i64, Str
         .collect()
 }
 
-/// Whether the counterpart entry `cm` belongs to a payment (bank statement lines come later).
-const PAYMENT_ENTRY_SQL: &str = "cm.origin_payment_id IS NOT NULL";
+/// Whether money moved with the counterpart entry `cm`: it books a payment or a bank transaction.
+const PAYMENT_ENTRY_SQL: &str = "(cm.origin_payment_id IS NOT NULL OR EXISTS \
+     (SELECT 1 FROM account_bank_statement_line b WHERE b.move_id = cm.id))";
+
+/// Before 1.51 a document that the bank paid without a registered payment was shown as Reversed
+/// when nothing but plain entries, or also a credit note, had settled it.
+#[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
+pub async fn pay_bank_settled_documents(
+    tx: &mut Transaction,
+    _from: &erp_sdk::migrations::SemverVersion,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE account_move m SET payment_state = 'paid' \
+         WHERE m.state = 'posted' AND m.payment_state = 'reversed' AND EXISTS ( \
+             SELECT 1 FROM account_move_line l \
+             JOIN account_account a ON a.id = l.account_id \
+              AND a.account_type IN ('asset_receivable', 'liability_payable') \
+             JOIN account_partial_reconcile p ON l.id IN (p.debit_move_id, p.credit_move_id) \
+             JOIN account_move_line c ON c.id IN (p.debit_move_id, p.credit_move_id) \
+             JOIN account_bank_statement_line b ON b.move_id = c.move_id \
+             WHERE l.move_id = m.id AND c.move_id <> m.id)",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Refreshes the documents matched with `entries`, which now book a payment or a bank transaction.
+pub(crate) async fn refresh_matched(tx: &mut Transaction, entries: &[i64]) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT DISTINCT c.move_id::int8 FROM account_move_line l \
+             JOIN account_partial_reconcile p ON l.id IN (p.debit_move_id, p.credit_move_id) \
+             JOIN account_move_line c ON c.id IN (p.debit_move_id, p.credit_move_id) \
+             WHERE l.move_id = ANY($1::int8[]) ORDER BY 1",
+            &[&entries],
+        )
+        .await?;
+    let moves: Vec<i64> = rows
+        .iter()
+        .map(|row| row.try_get(0).map_err(db))
+        .collect::<Result<_>>()?;
+    refresh_moves(tx, &moves).await
+}
 
 async fn invalidate(tx: &mut Transaction) -> Result<()> {
     tx.invalidate_model(
