@@ -1074,6 +1074,205 @@ async fn access_body() {
     db.cleanup().await.unwrap();
 }
 
+/// The items that the window of `record` shows to the user of `tx`.
+async fn window_items(record: &Records, tx: &mut Transaction) -> Vec<i64> {
+    let action: Value = record
+        .call(tx, "action_items_to_reconcile", ())
+        .await
+        .unwrap();
+    let Value::Json(action) = action else {
+        panic!("a window action, not {action:?}")
+    };
+    assert_eq!(action["res_model"], "account.move.line");
+    let domain = erp_orm::ir_default::json_to_value(&action["domain"]);
+    let domain = erp_sdk::web::domain_from_value(&domain).unwrap();
+    let mut ids = record
+        .env()
+        .records("account.move.line")
+        .unwrap()
+        .search(tx, &domain)
+        .await
+        .unwrap()
+        .ids();
+    ids.sort_unstable();
+    ids
+}
+
+/// Runs an entry of the Actions menu on `items`, as the web client does.
+async fn from_menu(tx: &mut Transaction, action: i64, items: &[i64]) -> Result<()> {
+    let actions = tx.env().records("ir.actions.server").unwrap();
+    let args = (action, "account.move.line".to_owned(), items.to_vec());
+    tx.savepoint(async move |tx| {
+        actions
+            .call::<(i64, String, Vec<i64>), Value>(tx, "erp_run", args)
+            .await
+    })
+    .await
+    .map(drop)
+}
+
+/// The names in the Actions menu of the journal items.
+async fn menu(tx: &mut Transaction) -> Vec<String> {
+    let answer: Value = tx
+        .env()
+        .records("ir.actions.server")
+        .unwrap()
+        .call(tx, "erp_bound_actions", ("account.move.line".to_owned(),))
+        .await
+        .unwrap();
+    let Value::List(entries) = answer else {
+        panic!("a list, not {answer:?}")
+    };
+    entries
+        .iter()
+        .map(|entry| match entry {
+            Value::Map(entry) => match &entry["name"] {
+                Value::Str(name) => name.to_string(),
+                other => panic!("a name, not {other:?}"),
+            },
+            other => panic!("an action, not {other:?}"),
+        })
+        .collect()
+}
+
+/// An accountant finds the open credits of a customer from the invoice, applies one, takes it off
+/// again and applies a payment, all from the menus.
+#[test]
+fn an_accountant_applies_open_credits_from_the_screens() {
+    big_stack(screens_body);
+}
+
+async fn screens_body() {
+    let (db, orm) = install().await;
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = main_company(&mut tx).await;
+    tx.commit().await.unwrap();
+    periods(&orm, company).await;
+    let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let b = books(&mut tx, company).await;
+    let day = d(2024, 4, 1);
+    let customer = Some(b.customer);
+    let stranger = partner(&mut tx, "Another customer").await;
+    let invoice = posted_invoice(&mut tx, &b, "out_invoice", b.customer, "500", day).await;
+    let credit = posted_invoice(&mut tx, &b, "out_refund", b.customer, "120", day).await;
+    let theirs = posted_invoice(&mut tx, &b, "out_refund", stranger, "10", day).await;
+    let deposit = posted_entry(&mut tx, &b, b.receivable, b.bank, customer, "-380", day).await;
+    let (one, two) = (
+        posted_entry(&mut tx, &b, b.receivable, b.bank, customer, "9", day).await,
+        posted_entry(&mut tx, &b, b.receivable, b.bank, customer, "-9", day).await,
+    );
+    let settled = items_on(&mut tx, &[&one, &two], b.receivable).await;
+    reconcile(&mut tx, &settled).await.unwrap();
+    let item = async |tx: &mut Transaction, entry: &Records| -> i64 {
+        receivable(tx, &b, entry).await.ids()[0]
+    };
+    let due = item(&mut tx, &invoice).await;
+    let refund = item(&mut tx, &credit).await;
+    let paid_in = item(&mut tx, &deposit).await;
+    let foreign = item(&mut tx, &theirs).await;
+    let system = xml_id(&mut tx, "base", "group_system").await;
+    user(&mut tx, "screens-admin", company, &[system]).await;
+    let accounting = xml_id(&mut tx, "account", "group_account_user").await;
+    let readonly = xml_id(&mut tx, "account", "group_account_readonly").await;
+    let accountant = user(&mut tx, "screens-accountant", company, &[accounting]).await;
+    let reader = user(&mut tx, "screens-reader", company, &[readonly]).await;
+    let matching = xml_id(&mut tx, "account", "action_reconcile_items").await;
+    let unmatching = xml_id(&mut tx, "account", "action_unreconcile_items").await;
+    tx.commit().await.unwrap();
+    let policy = policy_orm(&db, &orm).await;
+
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
+    let offered = menu(&mut tx).await;
+    for name in ["Reconcile", "Unreconcile"] {
+        assert!(offered.iter().any(|entry| entry == name), "{offered:?}");
+    }
+    let invoice = moves(&tx, company).browse(invoice.ids()).unwrap();
+    let credit = moves(&tx, company).browse(credit.ids()).unwrap();
+    // the customer's open items: neither the settled pair nor another customer's credit
+    let mut open = vec![due, refund, paid_in];
+    open.sort_unstable();
+    assert_eq!(window_items(&invoice, &mut tx).await, open);
+    assert_eq!(window_items(&credit, &mut tx).await, open);
+    assert!(!open.contains(&foreign));
+
+    let error = from_menu(&mut tx, matching, &[refund, paid_in])
+        .await
+        .unwrap_err();
+    assert!(
+        error.message().contains("Nothing was reconciled"),
+        "{}",
+        error.message()
+    );
+    let error = from_menu(&mut tx, unmatching, &[due]).await.unwrap_err();
+    assert!(
+        error.message().contains("is reconciled"),
+        "{}",
+        error.message()
+    );
+    from_menu(&mut tx, matching, &[due, refund]).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "partial");
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("380")
+    );
+    assert_eq!(string(&credit, &mut tx, "payment_state").await, "paid");
+    // the used credit is no longer open, but its invoice still shows it so that it can be taken off
+    assert_eq!(window_items(&invoice, &mut tx).await, open);
+    from_menu(&mut tx, unmatching, &[refund]).await.unwrap();
+    assert_eq!(string(&invoice, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(string(&credit, &mut tx, "payment_state").await, "not_paid");
+    assert_eq!(
+        decimal(&credit, &mut tx, "amount_residual").await,
+        num("120")
+    );
+    from_menu(&mut tx, matching, &[due, refund, paid_in])
+        .await
+        .unwrap();
+    assert_eq!(
+        decimal(&invoice, &mut tx, "amount_residual").await,
+        num("0")
+    );
+    let list = xml_id(&mut tx, "account", "view_move_line_list").await;
+    let env = tx.env().with_company(company).unwrap();
+    let served = erp_addon_web::metadata_test_support::test_get_views(
+        &env,
+        &mut tx,
+        "account.move.line",
+        vec![
+            Value::list([Value::Int(list), Value::str("list")]),
+            Value::list([Value::False, Value::str("search")]),
+        ],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    let served = erp_sdk::serde_json::to_string(&served).unwrap();
+    for part in ["matching_number", "amount_residual", "to_reconcile"] {
+        assert!(served.contains(part), "{part}");
+    }
+    tx.rollback().await.unwrap();
+
+    let mut tx = policy
+        .begin(erp_orm::UserId::new(reader).unwrap())
+        .await
+        .unwrap();
+    let offered = menu(&mut tx).await;
+    assert!(
+        !offered.iter().any(|entry| entry.ends_with("econcile")),
+        "{offered:?}"
+    );
+    assert!(from_menu(&mut tx, matching, &[due, refund]).await.is_err());
+    tx.rollback().await.unwrap();
+    drop(policy);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
 #[test]
 fn unmatching_a_settling_payment_reopens_the_invoice() {
     big_stack(unmatch_settled_body);

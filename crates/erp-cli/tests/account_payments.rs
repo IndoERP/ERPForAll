@@ -1145,6 +1145,20 @@ async fn undo_body() {
         decimal(&invoice, &mut tx, "amount_residual").await,
         num("400")
     );
+    let window: Value = right
+        .call(&mut tx, "action_items_to_reconcile", ())
+        .await
+        .unwrap();
+    let Value::Json(window) = window else {
+        panic!("a window action, not {window:?}")
+    };
+    let own = entry_of(&mut tx, &right).await;
+    let own = items_on(&mut tx, &[&own], b.receivable).await.ids()[0];
+    let due = items_on(&mut tx, &[&invoice], b.receivable).await.ids()[0];
+    let shown = window["domain"].to_string();
+    for item in [own, due] {
+        assert!(shown.contains(&item.to_string()), "{shown}");
+    }
     let short = register(&mut tx, company, bank, &small, "90", Some(b.expense)).await;
     assert_eq!(string(&small, &mut tx, "payment_state").await, "paid");
     assert_eq!(account_balance(&mut tx, b.expense).await, num("10"));

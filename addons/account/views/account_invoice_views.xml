@@ -132,6 +132,7 @@
                   invisible="state != 'posted' or payment_state not in ('not_paid', 'partial')"/>
           <button name="action_release_payment" type="object" string="Release Payment" groups="account.group_account_manager"
                   invisible="payment_state != 'blocked'"/>
+          <button name="action_items_to_reconcile" type="object" string="Items to Reconcile" invisible="state != 'posted'"/>
           <button name="action_open_reversal_wizard" type="object" string="Credit Note"
                   invisible="state != 'posted' or move_type not in ('out_invoice', 'in_invoice', 'out_receipt', 'in_receipt')"/>
           <!-- a posted invoice is corrected by a reversal: only a cancelled one without matched

@@ -63,6 +63,17 @@ Click **Block Payment** on a posted invoice, bill or credit note that should not
 
 The block does not stop a payment that you create under **Payments** without choosing the bill, nor one that already exists. Check the vendor's blocked bills before you match such a payment by hand.
 
+<a id="open-credits"></a>
+### Using an Open Credit or an Advance
+
+A credit note or a payment that is not used yet can settle an invoice of the same customer. The same steps work for the bills of a vendor.
+
+1. Open the posted invoice and click **Items to Reconcile**. The list shows the item of the invoice and the open items of this customer, with what is left of each under **Residual Amount**.
+2. Select the item of the invoice and the credits to use, and choose **Actions → Reconcile**. The credits are used for as much as is due, the oldest first. A credit that is larger keeps its rest open.
+3. To take a credit off again, open the same list, select the item of the credit and choose **Actions → Unreconcile**. All matches of that item go, and the invoice is due again.
+
+You can also use credit notes while you pay. Click **Register Payment** on the invoice and add the credit notes under **Documents**: only the difference is paid. If nothing is left to pay, the amount is zero, and **Pay** settles the documents with each other without a payment.
+
 <a id="undo-payment"></a>
 ### Undoing a Payment
 
@@ -146,4 +157,4 @@ The tax in company currency is calculated and rounded for each line. Ask your ta
 * **Missing Bill Date**: Vendor bills require an explicit **Bill Date** before posting (especially when generated from a Purchase Order). Fill **Bill Date** on the form header before clicking **Confirm**.
 * **Bill From a Locked Month**: If the **Hard Lock Date** refuses a late bill, keep its **Bill Date**, move the **Accounting Date** to an open month and click **Confirm** again.
 * **Reopening or Fixing a Posted Document**: Posted invoices and bills are immutable for audit integrity. Use **Credit Note** / **Refund** to reverse mistakes rather than deleting posted documents.
-* **Invoice Still Open After Payment**: Confirm that the payment was posted to a reconcilable receivable/payable partner account and open the **Payments** smart button to verify reconciliation.
+* **Invoice Still Open After Payment**: Open the invoice, click **Items to Reconcile**, select the item of the invoice and the item of the payment, and choose **Actions → Reconcile**. If the payment is not in the list, it was posted for another customer or on another account.

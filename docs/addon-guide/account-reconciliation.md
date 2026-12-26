@@ -9,7 +9,7 @@ module: account
 version: next
 lang: en
 models: ["account.partial.reconcile", "account.full.reconcile", "account.open.item", "account.move.line"]
-rpc: [{"model": "account.move.line", "method": "reconcile"}, {"model": "account.move.line", "method": "remove_move_reconcile"}]
+rpc: [{"model": "account.move.line", "method": "reconcile"}, {"model": "account.move.line", "method": "remove_move_reconcile"}, {"model": "account.move", "method": "action_items_to_reconcile"}, {"model": "account.payment", "method": "action_items_to_reconcile"}]
 spec_ids: ["SPEC-ACCREC-001", "SPEC-ACCREC-015", "SPEC-ACCREC-016", "SPEC-ACCREC-017", "SPEC-ACCREC-040", "SPEC-ACCREC-109", "SPEC-ACCREC-113", "SPEC-ACCREC-130"]
 ---
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
@@ -58,12 +58,24 @@ smallest match id of the component, else empty. These four fields are not search
 
 The posted invoices among the entries get their amount due (what remains on their receivable or payable items) and
 their payment status (not paid, partial, paid, reversed) in the same unit, from one function
-(`reconcile::apply::refresh_moves`). A settled document is Reversed when only documents and entries of the opposite kind
-settle it, and Paid as soon as a payment or the entry of a bank transaction is among them. The migration
+(`reconcile::apply::refresh_moves`). A settled invoice or bill is Reversed when only its credit notes and plain entries
+settle it, and a credit note when only plain entries do. Either is Paid as soon as a payment or the entry of a bank
+transaction is among them. The migration
 `pay_bank_settled_documents` (Accounting 1.51) gives refunds that the bank settled before that status. The "in payment"
 status resolves to paid (plan decision L14). A changed status
 is reported to the record history (`Transaction::track_external`), so the invoice thread shows it when the accounting
 mail bridge is installed.
+
+<a id="screens"></a>
+## Matching from the screens
+
+The Actions menu of the journal items has **Reconcile** (lists only) and **Unreconcile** for accounting users: two server
+actions with the states `account_match` and `account_unmatch`. They run `reconcile()` and `remove_move_reconcile()` as
+the caller and add one rule. An action that changes nothing is refused, because the caller would see no difference.
+
+`action_items_to_reconcile()` of a posted document and of a confirmed payment opens a list of the journal items for it:
+its own receivable or payable items, the items they are matched with, and the open posted items of the same account,
+partner and company. It reads only, and the caller's access rows limit what the list shows.
 
 <a id="exchange-differences"></a>
 ## Exchange differences
