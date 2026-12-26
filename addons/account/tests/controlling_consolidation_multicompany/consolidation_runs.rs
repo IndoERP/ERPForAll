@@ -980,3 +980,85 @@ async fn an_invoice_to_an_address_of_a_group_company_is_intercompany() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn a_run_includes_the_branches_of_its_entities() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    let id = make_company(&mut tx, "Plant Surabaya", idr).await;
+    let companies = tx.env().records("res.company").unwrap();
+    let below = RawVals::new().set_cell("parent_id", Cell::Id(plant.id));
+    let companies = companies.browse([id]).unwrap();
+    companies.write(&mut tx, below).await.unwrap();
+    let partner = tx
+        .query(
+            "SELECT partner_id::int8 FROM res_company WHERE id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    // The branch posts on the accounts of its company.
+    let branch = Member {
+        id,
+        partner,
+        journal: make_journal(&mut tx, id, "Branch", "BRA").await,
+        ..plant
+    };
+    let (debit, credit) = (plant.cash, plant.revenue);
+    book(&mut tx, &plant, debit, credit, None, "1000").await;
+    book(&mut tx, &branch, debit, credit, None, "400").await;
+    let (debit, credit) = (holding.receivable, holding.revenue);
+    book(&mut tx, &holding, debit, credit, Some(&branch), "100").await;
+    let (debit, credit) = (branch.expense, branch.payable);
+    book(&mut tx, &branch, debit, credit, Some(&holding), "100").await;
+
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (group, run) = group_run(&mut tx, idr, units).await;
+    let refusal = refused(&mut tx, &run.with_user(447755), "action_execute_run").await;
+    assert!(
+        refusal.contains("Plant Surabaya, a branch of Plant"),
+        "{refusal}"
+    );
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [("1100", "1400"), ("1250", "0"), ("4100", "-1400")];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+
+    // Dealings with the own branch are eliminated once the branch is an entity.
+    let (debit, credit) = (plant.receivable, plant.revenue);
+    book(&mut tx, &plant, debit, credit, Some(&branch), "30").await;
+    let (debit, credit) = (branch.expense, branch.payable);
+    book(&mut tx, &branch, debit, credit, Some(&plant), "30").await;
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &[("1200", "30"), ("2100", "-30")]).await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(notes.contains("between Plant and its branches"), "{notes}");
+    let added = unit(&branch, "full", "100").set_cell("group_id", Cell::Id(group.ids()[0]));
+    let units = run.env().records("account.consolidation.unit").unwrap();
+    units.create(&mut tx, vec![added]).await.unwrap();
+    call(&mut tx, &group, "action_auto_map_units").await;
+    let mapped = tx
+        .query(
+            "SELECT count(*)::int8 FROM account_consolidation_account_map WHERE company_id = $1",
+            &[&branch.id],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    assert_eq!(mapped, 9);
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [
+        ("1100", "1400"),
+        ("1200", "0"),
+        ("2100", "0"),
+        ("4100", "-1400"),
+    ];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
