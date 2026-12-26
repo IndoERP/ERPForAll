@@ -419,8 +419,10 @@ pub async fn post_payments(tx: &mut Transaction, payments: &Records) -> Result<(
     tx.savepoint(async |tx| {
         tx.flush().await?;
         let states = lock(tx, &ids).await?;
-        for (_, state, name) in &states {
+        for (id, state, name) in &states {
             if matches!(state.as_str(), "canceled" | "rejected") {
+                // Undo preserves the journal entry. Such a payment can never return to draft.
+                refuse_posted(tx, &[*id], "confirming it again").await?;
                 return Err(Error::user(format!(
                     "Payment {name} is cancelled or rejected; reset it to draft before confirming it."
                 )));

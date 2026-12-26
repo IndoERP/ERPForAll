@@ -497,8 +497,7 @@ fn a_new_payment_takes_the_currency_and_method_of_its_journal_and_direction() {
 
 async fn form_body() {
     let (db, orm) = install().await;
-    let policy = policy_orm(&db, &orm).await;
-    let (mut tx, r) = rupiah_books(&policy, &[(d(2024, 1, 1), "16000")]).await;
+    let (mut tx, r) = rupiah_books(&orm, &[(d(2024, 1, 1), "16000")]).await;
     let company = r.books.company;
     let idr = xml_id(&mut tx, "base", "IDR").await;
     let (rupiah, _) = bank_journal(&mut tx, company, "BNK4").await;
@@ -557,8 +556,24 @@ async fn form_body() {
     );
     assert_eq!(decimal(&received, &mut tx, "debit").await, num("16000000"));
 
+    // Metadata resolves group references and the signed-in principal. Use the
+    // installed policy for the accountant who opens the batch and payment views.
+    let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    let system = xml_id(&mut setup, "base", "group_system").await;
+    user(&mut setup, "view-admin", company, &[system]).await;
+    let accounting = xml_id(&mut setup, "account", "group_account_user").await;
+    let accountant = user(&mut setup, "view-accountant", company, &[accounting]).await;
+    setup.commit().await.unwrap();
+    drop(setup);
+    let policy = policy_orm(&db, &orm).await;
+    let mut reader = policy
+        .begin(erp_orm::UserId::new(accountant).unwrap())
+        .await
+        .unwrap();
     // a payment added to a vendor batch of the dollar bank starts as one of its payments
-    let context = batch_line_context(&mut tx, company, dollar, "outbound").await;
+    let context = batch_line_context(&mut reader, company, dollar, "outbound").await;
     let added = Form::open(&mut tx, model.with_context(context)).await;
     assert_eq!(added.shown(), shows(r.usd, dollar, sent));
     assert_eq!(added.values["payment_type"], Value::str("outbound"));
@@ -569,10 +584,10 @@ async fn form_body() {
         ("view_account_payment_batch_form", "form"),
         ("view_account_payment_batch_list", "list"),
     ] {
-        let id = xml_id(&mut tx, "account", view).await;
+        let id = xml_id(&mut reader, "account", view).await;
         let served = erp_addon_web::metadata_test_support::test_get_views(
-            &tx.env(),
-            &mut tx,
+            &reader.env(),
+            &mut reader,
             "account.payment",
             vec![Value::list([Value::Int(id), Value::str(kind)])],
             32 * 1024 * 1024,
@@ -582,10 +597,12 @@ async fn form_body() {
         let served = erp_sdk::serde_json::to_string(&served).unwrap();
         assert!(served.contains("partner_bank_id"), "{view}: {served}");
     }
-    let context = batch_line_context(&mut tx, company, rupiah, "inbound").await;
+    let context = batch_line_context(&mut reader, company, rupiah, "inbound").await;
     let added = Form::open(&mut tx, model.with_context(context)).await;
     assert_eq!(added.shown(), shows(idr, rupiah, first));
     assert_eq!(added.values["partner_type"], Value::str("customer"));
+    reader.rollback().await.unwrap();
+    drop(reader);
     tx.rollback().await.unwrap();
     drop(policy);
     drop(orm);
