@@ -656,6 +656,9 @@ fn an_order_uses_the_budget_year_of_its_request_and_the_calendar_day_of_the_comp
         )
         .await
         .unwrap();
+        tx.invalidate_model("account.budget.commitment", None)
+            .await
+            .unwrap();
         call(&mut tx, &new, "action_refresh_practical")
             .await
             .unwrap();
