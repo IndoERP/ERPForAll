@@ -72,10 +72,12 @@ This reference catalogs **every menu, ledger tool, configuration table, and fina
 | **General Ledger** | Full account-by-account transaction detail with running balances and one-click `Records behind` drill-down | Fiscal-year opening, Unfold, Show more, PDF/XLSX |
 | **Cash Flow Statement** | Operating, Investing, and Financing cash movements reconciled from opening to closing Bank & Cash balances | Single-company scope, Period, PDF/XLSX |
 | **Partner Ledger** | Receivable and payable movement and net balance grouped by Customer and Vendor | Period, Partner unfold, Drill-down, PDF/XLSX |
-| **Aged Receivable** | Open customer invoices bucketed by overdue aging intervals (`Current`, `1–30`, `31–60`, `61–90`, `>90` days) | As-of Date, Drill-down, PDF/XLSX |
+| **Aged Receivable** | Open customer invoices bucketed by overdue aging intervals (`At Date`, `1–30`, `31–60`, `61–90`, `91–120`, `Older` by default) | As-of Date, Drill-down, PDF/XLSX |
 | **Aged Payable** | Open vendor bills bucketed by overdue aging intervals for AP payment scheduling | As-of Date, Drill-down, PDF/XLSX |
 | **Tax Report** | Sales output taxes, purchase input taxes, and net tax payable/receivable grouped by tax code | Period, Tax grid breakdown, PDF/XLSX |
 | **Invoice Analysis** | Interactive **List**, **Pivot**, and **Graph** views plus summary breakdown of Customer Invoices, Credit Notes, Vendor Bills, and Refunds (`Untaxed`, `Tax`, `Total`) | Pivot/Graph switcher, Period, Company scope, PDF/XLSX |
+
+For **Aged Receivable** and **Aged Payable**, choose a past cutoff and expand a partner to see the open amount at that date, including payments already matched then. Opening the underlying journal items shows their current balances. Historical aging requires reliable dated matching records in company currency. The report refuses dates before recorded coverage, unsupported foreign currency items and ambiguous matches.
 
 ![Trial Balance confirms balanced total Debits and Credits across every statutory account.](../assets/user-manual/accounting/trial-balance.webp)
 

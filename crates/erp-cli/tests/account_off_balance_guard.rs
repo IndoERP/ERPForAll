@@ -1179,7 +1179,7 @@ fn report_upgrade_from_1_13_keeps_a_changed_invoice_expression_and_aged_flag() {
         let payable = xml_id(&mut tx, "account_reporting", "report_aged_payable").await;
         assert_eq!(
             cell_of(&mut tx, "reporting.report", payable, "current_only").await,
-            Cell::Bool(true)
+            Cell::Bool(false)
         );
     });
 }

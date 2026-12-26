@@ -9,6 +9,7 @@ required_migrations = [
     "migrations/1.18/pre-preserve_primary_report_labels.sql",
     "migrations/1.18/post-label_primary_assignment_report.sql",
     "migrations/1.27/post-classify_analytic_postings.sql",
+    "migrations/1.27/post-enable_historical_aging.sql",
 ]
 depends = ["base", "account", "analytic", "reporting"]
 data = [

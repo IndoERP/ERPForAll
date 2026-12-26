@@ -154,13 +154,14 @@ async fn discovery() {
     assert_eq!(ui["company_id"], main);
     let report = &ui["reports"][0];
     assert_eq!(report["id"], aged);
-    assert_eq!(report["periods"], json!(["today"]));
-    assert_eq!(report["current_only"], true);
+    let periods = report["periods"].as_array().unwrap();
+    assert!(periods.contains(&json!("today")) && periods.contains(&json!("last_month")));
+    assert_eq!(report["current_only"], false);
     assert!(
         report["guide"]["dates"]
             .as_str()
             .unwrap()
-            .contains("Current balances")
+            .contains("Historical balances")
     );
     assert!(report["last_refresh"].is_null());
     assert_eq!(

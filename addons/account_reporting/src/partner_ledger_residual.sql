@@ -40,6 +40,6 @@ WITH source AS (
 )
 SELECT s.id::bigint, COALESCE(s.currency_id=s.book_currency AND s.balance IS NOT NULL AND
        bool_and(CASE WHEN f.id IS NULL THEN true ELSE COALESCE(f.valid,false) AND f.delta IS NOT NULL END),false),
-       COALESCE(s.balance+COALESCE(sum(f.delta),0)<>0,false)
+       s.balance+COALESCE(sum(f.delta),0) AS residual
   FROM source s LEFT JOIN facts f ON f.id=s.id
  GROUP BY s.id,s.currency_id,s.book_currency,s.balance

@@ -1262,6 +1262,29 @@ async fn invoice_totals_with_tax_exchange(
     check_definitions(tx).await
 }
 
+/// Both aged reports can now use dated matching evidence. Keep locally changed layouts.
+#[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
+async fn enable_historical_aging(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    for kind in ["receivable", "payable"] {
+        set_when(
+            tx,
+            REPORT,
+            &format!("report_aged_{kind}"),
+            &[
+                ("provider", Some(&format!("account_reporting.aged_{kind}"))),
+                ("current_only", Some("true")),
+                ("date_mode", Some("single")),
+                ("date_default", Some("today")),
+                ("comparison", Some("false")),
+            ],
+            "current_only",
+            Some("false"),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 /// Income follows its ledger account, including credits. Secondary allocations stay together
 /// under costs. Manual entries without a ledger account retain their sign convention.
 #[erp_sdk::migration(addon = "account_reporting", version = "1.27", stage = post)]
