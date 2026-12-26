@@ -290,6 +290,30 @@ async fn load_contracts(
             .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
             .push(json!(["payroll_structure_id", "=", scope]));
     }
+    let inputs = rows(
+        tx,
+        run.env(),
+        "hr.payslip.input",
+        json!([["run_id", "=", run.int()?]]),
+        &["employee_id", "contract_id", "code", "amount"],
+    )
+    .await?;
+    let adjustment = text(header, "kind")? == "adjustment";
+    if adjustment {
+        if inputs.is_empty() {
+            return Err(Error::validation(
+                "Add a payroll input for each employee to correct. An adjustment batch pays only the employees with an input in it.",
+            ));
+        }
+        let corrected = inputs
+            .iter()
+            .map(|row| id(row, "employee_id"))
+            .collect::<Result<BTreeSet<_>>>()?;
+        domain
+            .as_array_mut()
+            .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
+            .push(json!(["employee_id", "in", corrected]));
+    }
     let mut pay = Vec::new();
     let mut open_ended = BTreeSet::new();
     for row in rows(
@@ -417,15 +441,7 @@ async fn load_contracts(
             .or_default()
             .push(index);
     }
-    for row in rows(
-        tx,
-        run.env(),
-        "hr.payslip.input",
-        json!([["run_id", "=", run.int()?]]),
-        &["employee_id", "contract_id", "code", "amount"],
-    )
-    .await?
-    {
+    for row in inputs {
         let employee = id(&row, "employee_id")?;
         let employee_contracts = by_employee.get(&employee).ok_or_else(|| {
             Error::validation("A payroll input has no eligible contract in this batch.")
@@ -459,6 +475,9 @@ async fn load_contracts(
                 "A payroll input code was supplied twice for this contract.",
             ));
         }
+    }
+    if adjustment {
+        pay.retain(|contract| !contract.ctx.inputs.is_empty());
     }
     Ok(pay)
 }
@@ -527,6 +546,9 @@ async fn calculate(
     header: &Row,
     pay: &mut [EmployeePay],
 ) -> Result<()> {
+    // The contract pay belongs to the regular batch. The other batches pay their inputs and what
+    // a formula or a localized rule decides for the kind of batch.
+    let regular = text(header, "kind")? == "regular";
     let company = id(header, "company_id")?;
     let structures = pay.iter().map(|p| p.structure).collect::<BTreeSet<_>>();
     let company_record = run.env().records("res.company")?.browse([company])?;
@@ -708,7 +730,7 @@ async fn calculate(
                     None
                 }
             };
-            let required = matches!(rule.get("required_input"), Some(Value::Bool(true)));
+            let required = regular && matches!(rule.get("required_input"), Some(Value::Bool(true)));
             let source = match rule.get("formula") {
                 Some(Value::Str(s)) => s.as_ref(),
                 _ => "",
@@ -742,13 +764,14 @@ async fn calculate(
             let rule_code: Arc<str> = code.into();
             let sequence = i32::try_from(id(rule, "sequence")?)
                 .map_err(|_| Error::invariant("Invalid salary rule order."))?;
-            let fixed = number(rule, "amount")?;
+            let configured = number(rule, "amount")?;
+            let fixed = if regular { configured } else { Decimal::ZERO };
             let rate = number(rule, "rate")?;
             let mut definition = json!({
                 "base_code":base_code,"rate":rate.to_string(),"requires":optional_text(rule,"requires_codes"),"parameters":parameter_audit,
                 "category":category, "effective_from":effective("effective_from"),
                 "effective_to":effective("effective_to"), "kind":kind, "formula":source,
-                "fixed":fixed.to_string(), "required_input":required,
+                "fixed":configured.to_string(), "required_input":required,
                 "unrounded":fixed.to_string(), "rounding":rounding.to_string()
             });
             let fixed_snapshot =
@@ -765,8 +788,13 @@ async fn calculate(
                 Vec::new()
             };
             for (index, person) in members.iter_mut().enumerate() {
+                let contract_wage = if regular {
+                    person.ctx.wage
+                } else {
+                    Decimal::ZERO
+                };
                 let raw = match kind {
-                    "wage" => person.ctx.wage,
+                    "wage" => contract_wage,
                     "fixed" => fixed,
                     "input" => match person.ctx.inputs.get(code) {
                         Some(amount) => *amount,
@@ -780,7 +808,7 @@ async fn calculate(
                     "luau" => formula_amounts[index],
                     "percentage" => {
                         let base = if base_code.is_empty() {
-                            person.ctx.wage
+                            contract_wage
                         } else {
                             *person.ctx.results.get(base_code).ok_or_else(|| {
                                 Error::validation(format!(

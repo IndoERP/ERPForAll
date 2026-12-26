@@ -457,6 +457,29 @@ async fn check() {
                 .set_cell("date_to", last.clone()),
         )
         .await;
+        if kind == "adjustment" {
+            // an adjustment pays the employees that have an input in it
+            for row in client
+                .query(
+                    "SELECT id FROM hr_employee WHERE company_id=$1",
+                    &[&company],
+                )
+                .await
+                .unwrap()
+            {
+                create(
+                    tx,
+                    "hr.payslip.input",
+                    RawVals::new()
+                        .set_cell("company_id", Cell::Id(company))
+                        .set_cell("run_id", Cell::Id(r.ids()[0]))
+                        .set_cell("employee_id", Cell::Id(row.get(0)))
+                        .set_cell("code", Cell::Str("SUPPLEMENT".into()))
+                        .set_cell("amount", Cell::Decimal(Decimal::ONE)),
+                )
+                .await;
+            }
+        }
         r.call::<_, ()>(tx, "action_compute", ()).await.unwrap();
         r.ids()[0]
     };

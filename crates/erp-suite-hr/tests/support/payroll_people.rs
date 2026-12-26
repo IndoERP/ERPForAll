@@ -51,6 +51,20 @@ impl Office {
         )
         .await
     }
+
+    async fn input(&self, tx: &mut Transaction, batch: &Records, person: &Records, amount: i64) {
+        create(
+            tx,
+            "hr.payslip.input",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.company))
+                .set_cell("run_id", Cell::Id(batch.int().unwrap()))
+                .set_cell("employee_id", Cell::Id(person.int().unwrap()))
+                .set_cell("code", Cell::Str("CORRECTION".into()))
+                .set_cell("amount", Cell::Decimal(Decimal::from(amount))),
+        )
+        .await;
+    }
 }
 
 async fn compute(tx: &mut Transaction, batch: &Records) {
@@ -98,6 +112,26 @@ async fn paid(tx: &mut Transaction, batch: &Records, person: &Records) -> Vec<De
     paid.into_iter().map(|(_, net)| net).collect()
 }
 
+async fn rule(
+    tx: &mut Transaction,
+    company: i64,
+    structure: i64,
+    code: &str,
+    kind: &str,
+    more: RawVals,
+) {
+    create(
+        tx,
+        "hr.salary.rule",
+        more.set_cell("name", Cell::Str(code.into()))
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("structure_id", Cell::Id(structure))
+            .set_cell("code", Cell::Str(code.into()))
+            .set_cell("kind", Cell::Str(kind.into())),
+    )
+    .await;
+}
+
 /// Everything here happens in a company of its own and is rolled back.
 pub async fn check(tx: &mut Transaction, currency: i64) {
     let undone = tx
@@ -115,18 +149,18 @@ pub async fn check(tx: &mut Transaction, currency: i64) {
                 .await
                 .int()?;
             for (code, kind) in [("BASIC", "wage"), ("CORRECTION", "input")] {
-                create(
-                    tx,
-                    "hr.salary.rule",
-                    named(code, company)
-                        .set_cell("structure_id", Cell::Id(structure))
-                        .set_cell("code", Cell::Str(code.into()))
-                        .set_cell("kind", Cell::Str(kind.into())),
-                )
-                .await;
+                rule(tx, company, structure, code, kind, RawVals::new()).await;
             }
             let office = Office { company, structure };
-            departed_employees_are_paid_until_the_last_day(tx, &office).await;
+            let leaver = office.person(tx, "June leaver").await;
+            let colleague = office.person(tx, "Colleague").await;
+            for person in [&leaver, &colleague] {
+                office
+                    .contract(tx, person, day(1, 1), None, 9_000_000)
+                    .await;
+            }
+            an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
+            departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
             Err::<(), _>(Error::user("undo the payroll office"))
         })
         .await
@@ -137,16 +171,80 @@ pub async fn check(tx: &mut Transaction, currency: i64) {
     );
 }
 
+/// After the regular month an adjustment pays its input to the one employee that has it: not the
+/// wage, the fixed amounts and the percentages of the wage again, and nobody else.
+async fn an_adjustment_pays_only_its_inputs(
+    tx: &mut Transaction,
+    office: &Office,
+    first: &Records,
+    second: &Records,
+) {
+    let april = |vals: RawVals| {
+        vals.set_cell("effective_from", Cell::Date(day(4, 1)))
+            .set_cell("effective_to", Cell::Date(day(4, 30)))
+    };
+    let amount = |field: &'static str, value: i64| {
+        april(RawVals::new().set_cell(field, Cell::Decimal(Decimal::from(value))))
+    };
+    for (code, kind, vals) in [
+        ("MEAL", "fixed", amount("amount", 100_000)),
+        ("HOUSING", "percentage", amount("rate", 10)),
+        (
+            "OVERTIME",
+            "input",
+            april(RawVals::new().set_cell("required_input", Cell::Bool(true))),
+        ),
+    ] {
+        rule(tx, office.company, office.structure, code, kind, vals).await;
+    }
+    let regular = office.batch(tx, "regular", day(4, 1), day(4, 30)).await;
+    let error = refused(tx, &regular).await;
+    assert!(error.contains("OVERTIME"), "{error}");
+    for person in [first, second] {
+        create(
+            tx,
+            "hr.payslip.input",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(office.company))
+                .set_cell("run_id", Cell::Id(regular.int().unwrap()))
+                .set_cell("employee_id", Cell::Id(person.int().unwrap()))
+                .set_cell("code", Cell::Str("OVERTIME".into()))
+                .set_cell("amount", Cell::Decimal(Decimal::ZERO)),
+        )
+        .await;
+    }
+    compute(tx, &regular).await;
+    for person in [first, second] {
+        assert_eq!(
+            paid(tx, &regular, person).await,
+            [Decimal::from(10_000_000)]
+        );
+    }
+    regular
+        .call::<_, ()>(tx, "action_approve", ())
+        .await
+        .unwrap();
+
+    let correction = office.batch(tx, "adjustment", day(4, 1), day(4, 30)).await;
+    let error = refused(tx, &correction).await;
+    assert!(error.contains("Add a payroll input"), "{error}");
+    office.input(tx, &correction, second, 500_000).await;
+    compute(tx, &correction).await;
+    assert!(paid(tx, &correction, first).await.is_empty());
+    assert_eq!(
+        paid(tx, &correction, second).await,
+        [Decimal::from(500_000)]
+    );
+}
+
 /// A departure on 10 June pays 10 of 30 days in June and nothing in July. An archived employee
 /// whose contract is still open stops the batch instead of being paid.
-async fn departed_employees_are_paid_until_the_last_day(tx: &mut Transaction, office: &Office) {
-    let leaver = office.person(tx, "June leaver").await;
-    let colleague = office.person(tx, "Colleague").await;
-    for person in [&leaver, &colleague] {
-        office
-            .contract(tx, person, day(1, 1), None, 9_000_000)
-            .await;
-    }
+async fn departed_employees_are_paid_until_the_last_day(
+    tx: &mut Transaction,
+    office: &Office,
+    leaver: &Records,
+    colleague: &Records,
+) {
     let june = office.batch(tx, "regular", day(6, 1), day(6, 30)).await;
     leaver
         .write(tx, RawVals::new().set_cell("active", Cell::Bool(false)))
@@ -180,16 +278,10 @@ async fn departed_employees_are_paid_until_the_last_day(tx: &mut Transaction, of
         .await
         .unwrap();
     compute(tx, &june).await;
-    assert_eq!(paid(tx, &june, &leaver).await, [Decimal::from(3_000_000)]);
-    assert_eq!(
-        paid(tx, &june, &colleague).await,
-        [Decimal::from(9_000_000)]
-    );
+    assert_eq!(paid(tx, &june, leaver).await, [Decimal::from(3_000_000)]);
+    assert_eq!(paid(tx, &june, colleague).await, [Decimal::from(9_000_000)]);
     let july = office.batch(tx, "regular", day(7, 1), day(7, 31)).await;
     compute(tx, &july).await;
-    assert!(paid(tx, &july, &leaver).await.is_empty());
-    assert_eq!(
-        paid(tx, &july, &colleague).await,
-        [Decimal::from(9_000_000)]
-    );
+    assert!(paid(tx, &july, leaver).await.is_empty());
+    assert_eq!(paid(tx, &july, colleague).await, [Decimal::from(9_000_000)]);
 }
