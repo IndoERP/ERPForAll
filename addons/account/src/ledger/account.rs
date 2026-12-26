@@ -270,10 +270,14 @@ impl AccountAccount {
         if let Some(Cell::Str(kind)) = vals.get("account_type") {
             check_reclassification(tx, this.as_records(), kind).await?;
         }
-        let suitability_changed = ["active", "account_type", "company_ids"]
-            .iter()
-            .any(|field| vals.contains(field) || vals.commands(field).is_some());
+        let chart_changed = vals.contains("account_type")
+            || vals.contains("company_ids")
+            || vals.commands("company_ids").is_some();
+        let suitability_changed = chart_changed || vals.contains("active");
         sup.call(tx, this.as_records(), (vals,)).await?;
+        if chart_changed {
+            crate::tax::check_inventory_accounts(tx, &[], &this.ids()).await?;
+        }
         if suitability_changed {
             // Invalidate every caller-context slot without reading or exposing other companies.
             tx.invalidate_model("res.company", Some(&crate::company::valuation::ROLE_FIELDS))

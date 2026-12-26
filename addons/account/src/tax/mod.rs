@@ -13,6 +13,7 @@ pub mod settings;
 pub(crate) use settings::repartition_lines_parameter;
 mod uniqueness;
 mod validation;
+pub(crate) use validation::check_inventory_accounts;
 
 use erp_sdk::Operation;
 use erp_sdk::ValueMap;
