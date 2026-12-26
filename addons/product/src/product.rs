@@ -119,11 +119,13 @@ pub struct ProductProduct {
     #[field(char, compute = "_compute_partner_reference")]
     pub partner_ref: Option<Arc<str>>,
 
-    /// Template attribute values forming this variant combination.
+    /// Template attribute values forming this variant combination. An archived variant keeps
+    /// the values that were taken off the product.
     #[field(
         many2many,
         comodel = "product.template.attribute.value",
         relation = "product_variant_combination",
+        context = [("active_test", false)],
         string = "Attribute Values"
     )]
     pub product_template_attribute_value_ids: Vec<RecId>,
@@ -235,6 +237,7 @@ impl ProductProduct {
     #[compute(depends = [
         "name", "default_code", "product_tmpl_id", "product_template_attribute_value_ids",
         "product_template_attribute_value_ids.product_attribute_value_id.name",
+        "product_template_attribute_value_ids.active",
         "product_tmpl_id.seller_ids.product_name", "product_tmpl_id.seller_ids.product_code",
         "product_tmpl_id.seller_ids.partner_id", "product_tmpl_id.seller_ids.company_id",
         "product_tmpl_id.seller_ids.product_id", "product_tmpl_id.seller_ids.sequence",
@@ -925,7 +928,8 @@ type ShownValue = (ValueOrder, Arc<str>);
 /// The attribute part of each variant's name: the names of the variant's
 /// attribute values joined with ", ", ordered by attribute (sequence, id) then value (sequence,
 /// id). A value is left out when its attribute creates no variants or when its line on the
-/// template holds a single value, since every variant shares it. One entry per record, in the
+/// template holds a single value, since every variant shares it. A value that was taken off the
+/// product always shows, on the archived variants that have it. One entry per record, in the
 /// order of the set; an empty string for a variant with nothing to show.
 async fn combination_names(
     this: &RecordSet<ProductProduct>,
@@ -959,6 +963,10 @@ async fn combination_names(
             tx,
             ProductTemplateAttributeValue::PRODUCT_ATTRIBUTE_VALUE_ID,
         )
+        .await?;
+
+    let offered = ptavs
+        .mapped(tx, ProductTemplateAttributeValue::ACTIVE)
         .await?;
 
     let line_ids: Vec<i64> = lines
@@ -1032,7 +1040,8 @@ async fn combination_names(
 
     // ptav id -> sort key and name, only for the values that belong in the name
     let mut shown: HashMap<RecId, ShownValue> = HashMap::new();
-    for ((ptav, line), value) in ptav_ids.iter().zip(lines).zip(raw_values) {
+    for (((ptav, line), value), offered) in ptav_ids.iter().zip(lines).zip(raw_values).zip(offered)
+    {
         let (Some(line), Some(value)) = (line, value) else {
             return Err(Error::programming(format!(
                 "product.template.attribute.value {ptav} lacks its line or value"
@@ -1040,7 +1049,7 @@ async fn combination_names(
         };
         let (attr, several) = line_info[&line.get()];
         let (creates_variants, attr_sequence) = attributes[&attr];
-        if !creates_variants || !several {
+        if !creates_variants || (offered && !several) {
             continue;
         }
         let (name, value_sequence) = values[&value.get()].clone();

@@ -453,7 +453,8 @@ impl ProductTemplate {
         crate::barcode::reconcile(tx, this.env(), &families, &[], keys).await
     }
 
-    /// Archive cascade: archiving template archives variants.
+    /// Archive cascade: archiving a template archives its variants, and restoring it restores
+    /// those its attribute lines still offer.
     #[method(override)]
     async fn write(
         this: &RecordSet<ProductTemplate>,
@@ -494,6 +495,18 @@ impl ProductTemplate {
                 crate::bundle::check_archive(this.env(), tx, &ids).await?;
             }
 
+            let returning: Vec<i64> = if is_active_change == Some(Cell::Bool(true)) {
+                let actives = this.as_records().cells(tx, "active").await?;
+                families
+                    .iter()
+                    .zip(actives)
+                    .filter(|(_, active)| *active != Cell::Bool(true))
+                    .map(|(id, _)| *id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+
             let units_changed = vals.contains("uom_id")
                 || vals.contains("uom_ids")
                 || vals.commands("uom_ids").is_some();
@@ -523,7 +536,22 @@ impl ProductTemplate {
                 }
             }
 
-            if let Some(Cell::Bool(active)) = is_active_change {
+            // shortcut: a variant somebody archived before the product was archived returns with
+            // it; keep the reason with the variant when that matters.
+            let restored = crate::variant_generator::Changes {
+                restored: true,
+                ..Default::default()
+            };
+            for tmpl_id in returning {
+                crate::variant_generator::sync_template_variants(
+                    tx,
+                    this.env(),
+                    tmpl_id,
+                    &restored,
+                )
+                .await?;
+            }
+            if is_active_change == Some(Cell::Bool(false)) {
                 let variant_ids = this
                     .mapped(tx, ProductTemplate::PRODUCT_VARIANT_IDS)
                     .await?;
@@ -535,7 +563,7 @@ impl ProductTemplate {
                 if !ids.is_empty() {
                     let prod_model = this.env().records("product.product")?;
                     let mut v_vals = RawVals::new();
-                    v_vals.insert("active".into(), Cell::Bool(active));
+                    v_vals.insert("active".into(), Cell::Bool(false));
                     let variants = prod_model.browse(ids)?;
                     variants.write(tx, v_vals).await?;
                 }
@@ -800,8 +828,15 @@ impl ProductTemplate {
         this: &RecordSet<ProductTemplate>,
         tx: &mut Transaction,
     ) -> Result<()> {
+        let changes = crate::variant_generator::Changes::default();
         for tmpl_id in this.as_records().rec_ids() {
-            crate::variant_generator::sync_template_variants(tx, this.env(), tmpl_id.get()).await?;
+            crate::variant_generator::sync_template_variants(
+                tx,
+                this.env(),
+                tmpl_id.get(),
+                &changes,
+            )
+            .await?;
         }
         Ok(())
     }

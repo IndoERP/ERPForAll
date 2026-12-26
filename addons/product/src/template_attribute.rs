@@ -1,6 +1,11 @@
 //! Template Attribute Lines (PTAL) and Values (PTAV).
 
+use std::collections::BTreeMap;
+
+use erp_sdk::Operation;
 use erp_sdk::prelude::*;
+
+use crate::variant_generator::{Changes, sync_template_variants, update_line_ptavs};
 
 /// `product.template.attribute.line`: Configuration line on template binding an attribute to values.
 #[model(
@@ -148,6 +153,49 @@ impl ProductTemplateAttributeLine {
         )
         .await
     }
+
+    /// Taking a line off a product retires its values first, so its variants are replaced and
+    /// the archived ones keep their combination. A line whose values are still in use stays
+    /// archived.
+    #[method(override)]
+    async fn unlink(
+        this: &RecordSet<ProductTemplateAttributeLine>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        this.as_records()
+            .check_access(tx, Operation::Unlink)
+            .await?;
+        tx.savepoint(async |tx| {
+            let actives = this.as_records().cells(tx, "active").await?;
+            let open: Vec<i64> = this
+                .ids()
+                .into_iter()
+                .zip(actives)
+                .filter(|(_, active)| *active == Cell::Bool(true))
+                .map(|(id, _)| id)
+                .collect();
+            this.as_records()
+                .browse(open)?
+                .write(tx, RawVals::new().set_cell("active", Cell::Bool(false)))
+                .await?;
+            let left = this
+                .env()
+                .records("product.template.attribute.value")?
+                .with_context([("active_test", Value::Bool(false))])
+                .search(
+                    tx,
+                    &Domain::condition("attribute_line_id", Operator::In, this.ids())?,
+                )
+                .await?
+                .related(tx, "attribute_line_id")
+                .await?
+                .ids();
+            let spent = this.ids().into_iter().filter(|id| !left.contains(id));
+            sup.call(tx, &this.as_records().browse(spent)?, ()).await
+        })
+        .await
+    }
 }
 
 impl ProductTemplateAttributeLine {
@@ -158,18 +206,16 @@ impl ProductTemplateAttributeLine {
         tx: &mut Transaction,
         line_ids: Vec<i64>,
     ) -> Result<()> {
-        let mut templates: Vec<i64> = Vec::new();
+        let mut templates: BTreeMap<i64, Changes> = BTreeMap::new();
         for line_id in line_ids {
-            crate::variant_generator::update_line_ptavs(tx, this.env(), line_id).await?;
             let line = this.browse(vec![line_id])?;
-            if let Cell::Id(tmpl_id) = line.cell(tx, "product_tmpl_id").await?
-                && !templates.contains(&tmpl_id)
-            {
-                templates.push(tmpl_id);
+            if let Cell::Id(tmpl_id) = line.cell(tx, "product_tmpl_id").await? {
+                let changes = templates.entry(tmpl_id).or_default();
+                update_line_ptavs(tx, this.env(), line_id, changes).await?;
             }
         }
-        for tmpl_id in templates {
-            crate::variant_generator::sync_template_variants(tx, this.env(), tmpl_id).await?;
+        for (tmpl_id, changes) in templates {
+            sync_template_variants(tx, this.env(), tmpl_id, &changes).await?;
         }
         Ok(())
     }
@@ -221,6 +267,10 @@ pub struct ProductTemplateAttributeValue {
         string = "Attribute"
     )]
     pub attribute_id: Option<RecId>,
+
+    /// Off for a value that was taken off the product and that an archived variant still has.
+    #[field(boolean, default = true)]
+    pub active: bool,
 
     /// Extra price added to variants having this value.
     #[field(float, digits = "Product Price")]

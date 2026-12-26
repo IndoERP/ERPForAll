@@ -4444,3 +4444,102 @@ async fn bundle_assembly_replays_and_reverses_original_component_movements() {
         Decimal::ZERO
     );
 }
+
+/// A stocked product can get an attribute: with one value its variant keeps the stock. Another
+/// value replaces a variant that has moves by archiving it, because its history stays.
+#[tokio::test]
+async fn attributes_on_a_stocked_product_keep_its_stock_and_history() {
+    let f = fixture().await;
+    let mut tx = f.h.begin().await.unwrap();
+    let env = f.env(&tx);
+    let (receipt, _) = f.ready_receipt(&mut tx, "40").await;
+    f.validate(&mut tx, receipt).await.unwrap();
+    let variant = env
+        .records("product.product")
+        .unwrap()
+        .browse([f.p])
+        .unwrap();
+    let template = variant.cell(&mut tx, "product_tmpl_id").await.unwrap();
+    let size = create(
+        &mut tx,
+        "product.attribute",
+        RawVals::new().set_cell("name", text("Size")),
+    )
+    .await;
+    let mut sizes = Vec::new();
+    for name in ["S", "M"] {
+        let id = create(
+            &mut tx,
+            "product.attribute.value",
+            RawVals::new()
+                .set_cell("name", text(name))
+                .set_cell("attribute_id", Cell::Id(size)),
+        )
+        .await;
+        sizes.push(RecId::from_real(id).unwrap());
+    }
+    let line = create(
+        &mut tx,
+        "product.template.attribute.line",
+        RawVals::new()
+            .set_cell("product_tmpl_id", template.clone())
+            .set_cell("attribute_id", Cell::Id(size))
+            .set_cell("value_ids", Cell::Ids(sizes[..1].to_vec().into())),
+    )
+    .await;
+    let Cell::Id(template) = template else {
+        panic!("a variant has a product")
+    };
+    let family = Domain::condition("product_tmpl_id", Operator::Eq, template).unwrap();
+    let products = env.records("product.product").unwrap();
+    assert_eq!(
+        products.search(&mut tx, &family).await.unwrap().ids(),
+        [f.p]
+    );
+    assert_eq!(
+        f.quant(&mut tx, f.p).await,
+        Some((dec("40"), Decimal::ZERO))
+    );
+
+    let (delivery, _) = f.ready_delivery(&mut tx, f.p, "40").await;
+    f.validate(&mut tx, delivery).await.unwrap();
+    env.records("product.template.attribute.line")
+        .unwrap()
+        .browse([line])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("active", Cell::Bool(false)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        products.search(&mut tx, &family).await.unwrap().ids(),
+        [f.p]
+    );
+    create(
+        &mut tx,
+        "product.template.attribute.line",
+        RawVals::new()
+            .set_cell("product_tmpl_id", Cell::Id(template))
+            .set_cell("attribute_id", Cell::Id(size))
+            .set_cell("value_ids", Cell::Ids(sizes.into())),
+    )
+    .await;
+    let now = products.search(&mut tx, &family).await.unwrap().ids();
+    assert_eq!(now.len(), 2);
+    assert!(!now.contains(&f.p));
+    assert_eq!(
+        variant.cell(&mut tx, "active").await.unwrap(),
+        Cell::Bool(false)
+    );
+    let moves: i64 = tx
+        .query(
+            "SELECT count(*) FROM stock_move WHERE product_id = $1 AND state = 'done'",
+            &[&f.p],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(moves, 2);
+}
