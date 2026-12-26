@@ -3044,3 +3044,230 @@ fn picked_bundle_has_one_sale_and_delivers_and_bills_each_accepted_slot_once() {
         db.cleanup().await.unwrap();
     });
 }
+
+/// 3 packages at 400 hold 3 keyboards and 9 mice for 600 each, so a mouse costs 66.666... The
+/// last mouse of an invoice carries the rounding on its own line, and the invoices add up.
+#[test]
+fn a_package_price_that_does_not_divide_evenly_is_billed_to_the_cent() {
+    run(async {
+        let (db, orm) = cloned_sales(true).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        admin(&mut tx).await;
+        let world = world(&mut tx).await;
+        let env = tx.env().with_company(world.company).unwrap();
+        let salesperson = user(&mut tx, "uneven-package", "group_sale_salesman").await;
+        super::lines::invoice_chart(&mut tx, &env, world.company).await;
+        let keyboard = product(&mut tx, "Keyboard", "consu").await;
+        let mouse = product(&mut tx, "Mouse", "consu").await;
+        let sku = product(&mut tx, "Desk set", "combo").await;
+        let set = env
+            .records("product.product")
+            .unwrap()
+            .browse([sku])
+            .unwrap();
+        let template = set
+            .related(&mut tx, "product_tmpl_id")
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        let slot = |name: &str, product, count: i32| {
+            RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("product_tmpl_id", Cell::Id(template))
+                .set_cell("default_product_id", Cell::Id(product))
+                .set_cell("quantity", Cell::Decimal(Decimal::from(count)))
+                .set_cell("allocation_weight", Cell::Decimal(Decimal::from(6 / count)))
+        };
+        env.records("product.bundle.slot")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![slot("Keyboard", keyboard, 1), slot("Mice", mouse, 3)],
+            )
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE stock_picking_type SET create_backorder='always' WHERE company_id=$1",
+            &[&world.company],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+
+        for policy in ["order", "delivery"] {
+            write(
+                &mut tx,
+                &set,
+                RawVals::new()
+                    .set_cell("list_price", Cell::Decimal(Decimal::from(400)))
+                    .set_cell("invoice_policy", Cell::Str(policy.into()))
+                    .set_commands("taxes_id", [Command::set([])]),
+            )
+            .await
+            .unwrap();
+            for part in [keyboard, mouse] {
+                let part = env
+                    .records("product.product")
+                    .unwrap()
+                    .browse([part])
+                    .unwrap();
+                write(
+                    &mut tx,
+                    &part,
+                    RawVals::new().set_commands("taxes_id", [Command::set([])]),
+                )
+                .await
+                .unwrap();
+            }
+            let (order, line, _) =
+                order_with_product(&mut tx, &world, salesperson, sku, RawVals::new()).await;
+            let order = env.records("sale.order").unwrap().browse([order]).unwrap();
+            let line = env
+                .records("sale.order.line")
+                .unwrap()
+                .browse([line])
+                .unwrap();
+            let decimal = |value: i64| Cell::Decimal(Decimal::from(value));
+            assert_eq!(
+                order.cell(&mut tx, "amount_untaxed").await.unwrap(),
+                decimal(1200)
+            );
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            // the packages each invoice bills, and its untaxed total
+            let steps: &[(i64, i64)] = if policy == "order" {
+                &[(3, 1200)]
+            } else {
+                &[(1, 400), (3, 1200)]
+            };
+            let mut invoices = Vec::new();
+            for (packages, total) in steps {
+                if policy == "delivery" {
+                    let rows = tx
+                        .query(
+                            "SELECT m.id, m.picking_id, m.product_id FROM stock_move m
+                               JOIN sale_stock_delivery_move_link l ON l.move_id=m.id
+                              WHERE l.sale_line_id=$1 AND m.state NOT IN ('done','cancel')",
+                            &[&line.ids()[0]],
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(rows.len(), 2, "one move for each component");
+                    let picking = env
+                        .records("stock.picking")
+                        .unwrap()
+                        .browse([rows[0].get::<_, i64>(1)])
+                        .unwrap();
+                    act(&mut tx, &picking, "action_assign").await.unwrap();
+                    let now = if *packages == 1 { 1 } else { 2 };
+                    for row in &rows {
+                        let per = if row.get::<_, i64>(2) == mouse { 3 } else { 1 };
+                        let movement = env
+                            .records("stock.move")
+                            .unwrap()
+                            .browse([row.get::<_, i64>(0)])
+                            .unwrap();
+                        write(
+                            &mut tx,
+                            &movement,
+                            RawVals::new().set_cell("quantity", decimal(now * per)),
+                        )
+                        .await
+                        .unwrap();
+                    }
+                    act(&mut tx, &picking, "button_validate").await.unwrap();
+                }
+                order
+                    .call::<(), Value>(&mut tx, "action_create_draft_invoice", ())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    line.cell(&mut tx, "qty_invoiced").await.unwrap(),
+                    decimal(*packages)
+                );
+                tx.flush().await.unwrap();
+                let rows = tx
+                    .query(
+                        "SELECT i.move_id, i.product_id, i.quantity, i.price_subtotal
+                           FROM account_move_line i
+                           JOIN sale_invoice_item k ON k.invoice_item_id=i.id
+                          WHERE k.sale_line_id=$1 ORDER BY i.id",
+                        &[&line.ids()[0]],
+                    )
+                    .await
+                    .unwrap();
+                let billed = |product: Option<i64>, column: &str| -> Decimal {
+                    rows.iter()
+                        .filter(|row| product.is_none_or(|id| row.get::<_, i64>(1) == id))
+                        .map(|row| row.get::<_, Decimal>(column))
+                        .sum()
+                };
+                assert_eq!(billed(None, "price_subtotal"), Decimal::from(*total));
+                assert_eq!(
+                    billed(Some(mouse), "price_subtotal"),
+                    Decimal::from(total / 2)
+                );
+                assert_eq!(billed(Some(mouse), "quantity"), Decimal::from(packages * 3));
+                let invoice: i64 = rows.last().unwrap().get(0);
+                let lines = rows
+                    .iter()
+                    .filter(|row| row.get::<_, i64>(0) == invoice)
+                    .count();
+                assert_eq!(lines, 3, "the last mouse has its own line");
+                invoices.push(invoice);
+            }
+            assert!(
+                order
+                    .call::<(), Value>(&mut tx, "action_create_draft_invoice", ())
+                    .await
+                    .is_err(),
+                "everything is billed"
+            );
+            for invoice in invoices {
+                let invoice = env
+                    .records("account.move")
+                    .unwrap()
+                    .browse([invoice])
+                    .unwrap();
+                act(&mut tx, &invoice, "action_post").await.unwrap();
+                let wizard = env
+                    .records("account.move.reversal")
+                    .unwrap()
+                    .create(
+                        &mut tx,
+                        vec![
+                            RawVals::new()
+                                .set_cell("move_id", Cell::Id(invoice.ids()[0]))
+                                .set_cell("refund_method", Cell::Str("cancel".into()))
+                                .set_cell("reason", Cell::Str("Returned".into())),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                let _: Value = wizard.call(&mut tx, "reverse_moves", ()).await.unwrap();
+            }
+            tx.flush().await.unwrap();
+            let net: Decimal = tx
+                .query(
+                    "SELECT SUM(CASE m.move_type WHEN 'out_refund' THEN -i.price_subtotal
+                                ELSE i.price_subtotal END)
+                       FROM account_move_line i JOIN account_move m ON m.id=i.move_id
+                       JOIN sale_invoice_item k ON k.invoice_item_id=i.id
+                      WHERE k.sale_line_id=$1",
+                    &[&line.ids()[0]],
+                )
+                .await
+                .unwrap()[0]
+                .get(0);
+            assert_eq!(net, Decimal::ZERO, "{policy}");
+            assert_eq!(
+                line.cell(&mut tx, "qty_invoiced").await.unwrap(),
+                decimal(0)
+            );
+        }
+        tx.rollback().await.unwrap();
+        db.cleanup().await.unwrap();
+    });
+}

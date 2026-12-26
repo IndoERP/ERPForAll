@@ -691,6 +691,7 @@ async fn assign_sources(
     // Only the validated association is elevated. Invoice and sales operations retain
     // the requesting principal and neither document can be created through this model.
     let links = items.env().sudo(true).records("sale.invoice.item")?;
+    let mut allocated = BTreeSet::new();
     for (invoice, (target, slot)) in items.ids().into_iter().zip(desired) {
         let target = target.and_then(RecId::as_real).map(|r| r.get());
         let old = previous.get(&invoice).copied();
@@ -712,7 +713,8 @@ async fn assign_sources(
             if let Some(slot) = slot {
                 let source = sales.browse([sale])?;
                 let item = items.browse([invoice])?;
-                let (price, qty) = accepted_installment(tx, &source, &item, slot.get()).await?;
+                let (price, qty) = accepted_installment(tx, &item).await?;
+                allocated.insert((sale, slot.get()));
                 vals = vals
                     .set_cell("bundle_slot", Cell::BigInt(slot))
                     .set_cell("bundle_price", Cell::Decimal(price))
@@ -720,6 +722,9 @@ async fn assign_sources(
             }
             links.create(tx, vec![vals]).await?;
         }
+    }
+    for (sale, slot) in allocated {
+        check_allocation(tx, &sales.browse([sale])?, slot).await?;
     }
     invalidate_order_count(tx, items).await?;
     check_links(tx, items.ids(), "l.id").await
@@ -785,15 +790,23 @@ async fn validate_package_posting(tx: &mut Transaction, moves: &[i64]) -> Result
     Ok(())
 }
 
-/// Validate the proposed charge before the link exists. Accounting cannot change the quantity,
-/// price, taxes or discount of the generated installment after the source has been attached.
-/// Actual reversals copy the accepted values from the original source link.
-async fn accepted_installment(
-    tx: &mut Transaction,
-    source: &Records,
-    item: &Records,
-    slot: i64,
-) -> Result<(Decimal, Decimal)> {
+/// The proposed charge of one component line. Accounting cannot change the quantity, price, taxes
+/// or discount of the generated installment after the source has been attached. Actual reversals
+/// copy the accepted values from the original source link.
+async fn accepted_installment(tx: &mut Transaction, item: &Records) -> Result<(Decimal, Decimal)> {
+    let num = crate::amounts::number;
+    let qty = num(&item.cell(tx, "quantity").await?, "invoice quantity")?;
+    let price = num(&item.cell(tx, "price_unit").await?, "invoice unit price")?;
+    let discount = num(&item.cell(tx, "discount").await?, "invoice discount")?;
+    if qty.is_zero() || !discount.is_zero() {
+        return Err(Error::validation(INCOMPATIBLE));
+    }
+    Ok((price, qty))
+}
+
+/// Everything billed for a component must be its share of the package price for that quantity.
+/// One quantity can take two lines, so the lines are compared together, once they are linked.
+async fn check_allocation(tx: &mut Transaction, source: &Records, slot: i64) -> Result<()> {
     let Some(data) = crate::bundle::snapshot(&source.cell(tx, "bundle_snapshot").await?)? else {
         return Err(Error::validation(INCOMPATIBLE));
     };
@@ -807,37 +820,20 @@ async fn accepted_installment(
     let price = num(&source.cell(tx, "price_unit").await?, "price")?;
     let discount = num(&source.cell(tx, "discount").await?, "discount")?;
     let ordered = num(&source.cell(tx, "product_uom_qty").await?, "quantity")?;
-    let original =
-        crate::bundle::unit_prices(&data, price, discount, ordered, data.rounding)?[index];
+    let share = crate::bundle::unit_prices(&data, price, discount, ordered, data.rounding)?[index];
+    tx.flush().await?;
     let (billed, amount) = component_balances(tx, source.int()?, data.rounding)
         .await?
         .remove(&slot)
         .unwrap_or_default();
-    let qty = num(&item.cell(tx, "quantity").await?, "invoice quantity")?;
-    let item_price = num(&item.cell(tx, "price_unit").await?, "invoice unit price")?;
-    let item_discount = num(&item.cell(tx, "discount").await?, "invoice discount")?;
-    let refund = item
-        .related(tx, "move_id")
-        .await?
-        .cell(tx, "move_type")
-        .await?
-        == Cell::Str("out_refund".into());
-    if qty.is_zero() || !item_discount.is_zero() {
-        return Err(Error::validation(INCOMPATIBLE));
-    }
-    let expected = crate::bundle::installment_price(
-        original,
-        billed,
-        amount,
-        if refund { -qty } else { qty },
-        data.rounding,
-    )?;
-    if item_price != expected {
+    let missing =
+        crate::bundle::installment_amount(share, billed, amount, Decimal::ZERO, data.rounding)?;
+    if !missing.is_zero() {
         return Err(Error::validation(
             "Use the allocated package component price from the sales order.",
         ));
     }
-    Ok((item_price, qty))
+    Ok(())
 }
 
 async fn check_links(tx: &mut Transaction, ids: Vec<i64>, owner: &'static str) -> Result<()> {

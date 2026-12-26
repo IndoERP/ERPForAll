@@ -306,6 +306,7 @@ async fn invoice_items(
     let distributions = source.cells(tx, "analytic_distribution").await?;
     let service_starts = source.cells(tx, "service_start_date").await?;
     let service_ends = source.cells(tx, "service_end_date").await?;
+    let price_step = crate::amounts::price_increment(tx, env).await?;
     let mut rows = Vec::new();
     let mut headings = BTreeMap::new();
     for (index, (id, qty)) in eligible.into_iter().enumerate() {
@@ -344,7 +345,7 @@ async fn invoice_items(
                 if remaining.is_zero() {
                     continue;
                 }
-                let unit_price = crate::bundle::installment_price(
+                let amount = crate::bundle::installment_amount(
                     unit_price,
                     balance.billed.get(&part.slot).copied().unwrap_or_default(),
                     balance
@@ -368,13 +369,25 @@ async fn invoice_items(
                     .set_cell("product_id", Cell::Id(part.product))
                     .set_cell("product_uom_id", Cell::Id(part.unit))
                     .set_cell("name", Cell::Str(format!("{name} · {}", part.name).into()))
-                    .set_cell("price_unit", Cell::Decimal(unit_price))
                     .set_cell("discount", Cell::Decimal(Decimal::ZERO))
                     .set_commands(
                         "tax_ids",
                         [Command::set(tax_records.rec_ids().iter().copied())],
                     );
-                rows.push((vals, remaining, crate::bundle::mul(remaining, unit_price)?));
+                // A price with too many decimals is billed on two lines that add up.
+                for (quantity, unit_price) in erp_addon_product::bundle::split_price(
+                    amount,
+                    remaining,
+                    price_step.as_decimal(),
+                    rounding,
+                )? {
+                    rows.push((
+                        vals.clone()
+                            .set_cell("price_unit", Cell::Decimal(unit_price)),
+                        quantity,
+                        crate::bundle::mul(quantity, unit_price)?,
+                    ));
+                }
             }
         } else {
             let description = match (&descriptions[index], snap) {
