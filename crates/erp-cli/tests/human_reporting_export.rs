@@ -371,6 +371,11 @@ async fn screen_context() {
     let shown = options(position, &screen);
     assert_eq!(shown["companies"], json!([branch]));
     assert_eq!(shown["date"]["to"], today);
+    assert_eq!(
+        shown["column_groups"],
+        json!([{"from":null, "to":today}]),
+        "the internal fiscal start is not part of the balance sheet cutoff"
+    );
     let file = export(position, &shown, "xlsx", &screen);
     assert_eq!(file.status, 200, "{}", file.text());
     let cells = sheet_cells(&file.body, "xl/worksheets/sheet1.xml");

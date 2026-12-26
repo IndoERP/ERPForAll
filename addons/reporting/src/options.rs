@@ -103,7 +103,7 @@ impl Preset {
     }
 }
 
-/// The dates of one column group: `from` is `None` in single mode.
+/// The dates of one column group. A provider may add an internal calculation start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Period {
     /// First day, inclusive.
@@ -188,6 +188,17 @@ impl Options {
         }
     }
 
+    /// Single-date reports may use a fiscal start for calculations. Keep that
+    /// internal bound out of both the on-screen and exported column headings.
+    pub(crate) fn display_periods(&self) -> impl Iterator<Item = Period> + '_ {
+        self.column_groups.iter().copied().map(|mut period| {
+            if self.date_mode == DateMode::Single {
+                period.from = None;
+            }
+            period
+        })
+    }
+
     /// The options as the screen gets them, with the derived `columns`.
     pub(crate) fn to_json(&self, def: &ReportDef) -> Json {
         let date = |d: Option<Date>| d.map(text);
@@ -223,7 +234,7 @@ impl Options {
             "hide_zero": self.hide_zero,
             "search": self.search,
             "provider": self.provider,
-            "column_groups": self.column_groups.iter()
+            "column_groups": self.display_periods()
                 .map(|p| json!({"from": date(p.from), "to": text(p.to)})).collect::<Vec<_>>(),
             "columns": columns,
             "order": self.order.as_ref().map(|o| json!({"column": o.column,

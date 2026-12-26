@@ -318,7 +318,7 @@ pub struct Prepared {
 }
 
 /// `from to to`, or the single date.
-fn period_text(period: &options::Period) -> String {
+fn period_text(period: options::Period) -> String {
     match period.from {
         Some(from) => format!("{} - {}", options::text(from), options::text(period.to)),
         None => options::text(period.to),
@@ -390,7 +390,7 @@ pub async fn prepare(tx: &mut Transaction, body: &[u8]) -> Result<Prepared> {
     Ok(Prepared {
         format: request.format,
         title: p.def.name.clone(),
-        groups: p.options.column_groups.iter().map(period_text).collect(),
+        groups: p.options.display_periods().map(period_text).collect(),
         columns: p.def.columns.iter().map(|c| c.name.clone()).collect(),
         lines,
         notes,
