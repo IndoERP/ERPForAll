@@ -1399,64 +1399,116 @@ fn credited_ordered_goods_stay_off_the_next_invoice_until_replaced() {
     use crate::discounts::{bill, nothing_to_bill};
     run(async {
         let sale = Sale::confirmed("ship_only").await;
-        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID).await.unwrap();
-        let env=tx.env().with_company(sale.company).unwrap();
-        crate::lines::invoice_chart(&mut tx,&env,sale.company).await;
-        let line=env.records("sale.order.line").unwrap().browse([sale.line]).unwrap();
-        write(&mut tx,&line, RawVals::new()
-            .set_cell("price_unit",units(100))
-            .set_commands("tax_ids", [Command::clear()])).await.unwrap();
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let env = tx.env().with_company(sale.company).unwrap();
+        crate::lines::invoice_chart(&mut tx, &env, sale.company).await;
+        let line = env
+            .records("sale.order.line")
+            .unwrap()
+            .browse([sale.line])
+            .unwrap();
+        write(
+            &mut tx,
+            &line,
+            RawVals::new()
+                .set_cell("price_unit", units(100))
+                .set_commands("tax_ids", [Command::clear()]),
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
-        sale.stock(sale.goods,3).await;
+        sale.stock(sale.goods, 3).await;
         let sent = sale.deliveries().await[0];
         sale.ship(sent).await;
 
         let mut tx = sale.installed.begin(SUPERUSER_ID).await.unwrap();
-        let env=tx.env().with_company(sale.company).unwrap();
-        let order=env.records("sale.order").unwrap().browse([sale.order]).unwrap();
-        let invoice=bill(&mut tx,&order).await;
-        act(&mut tx,&invoice,"action_post").await.unwrap();
+        let env = tx.env().with_company(sale.company).unwrap();
+        let order = env
+            .records("sale.order")
+            .unwrap()
+            .browse([sale.order])
+            .unwrap();
+        let invoice = bill(&mut tx, &order).await;
+        act(&mut tx, &invoice, "action_post").await.unwrap();
         tx.commit().await.unwrap();
         drop(tx);
 
-        let back=sale.take_back(sent,1).await;
+        let back = sale.take_back(sent, 1).await;
         let mut tx = sale.installed.begin(SUPERUSER_ID).await.unwrap();
-        let env=tx.env().with_company(sale.company).unwrap();
-        let order=env.records("sale.order").unwrap().browse([sale.order]).unwrap();
-        let line=env.records("sale.order.line").unwrap().browse([sale.line]).unwrap();
-        assert_eq!(line.cell(&mut tx,"qty_delivered").await.unwrap(),units(2));
-        assert_eq!(line.cell(&mut tx,"qty_invoiced").await.unwrap(),units(3));
-        nothing_to_bill(&mut tx,&order).await;
-        let wizard=env.records("account.move.reversal").unwrap().create(
-            &mut tx,vec![RawVals::new()
-                .set_cell("move_id",Cell::Id(invoice.ids()[0]))
-                .set_cell("refund_method",Cell::Str("refund".into()))
-                .set_cell("reason",Cell::Str("Returned one".into()))]
-        ).await.unwrap();
-        let Value::Json(action) = wizard.call::<(),Value>(&mut tx,"reverse_moves",()).await.unwrap() else {
+        let env = tx.env().with_company(sale.company).unwrap();
+        let order = env
+            .records("sale.order")
+            .unwrap()
+            .browse([sale.order])
+            .unwrap();
+        let line = env
+            .records("sale.order.line")
+            .unwrap()
+            .browse([sale.line])
+            .unwrap();
+        assert_eq!(line.cell(&mut tx, "qty_delivered").await.unwrap(), units(2));
+        assert_eq!(line.cell(&mut tx, "qty_invoiced").await.unwrap(), units(3));
+        nothing_to_bill(&mut tx, &order).await;
+        let wizard = env
+            .records("account.move.reversal")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("move_id", Cell::Id(invoice.ids()[0]))
+                        .set_cell("refund_method", Cell::Str("refund".into()))
+                        .set_cell("reason", Cell::Str("Returned one".into())),
+                ],
+            )
+            .await
+            .unwrap();
+        let Value::Json(action) = wizard
+            .call::<(), Value>(&mut tx, "reverse_moves", ())
+            .await
+            .unwrap()
+        else {
             panic!("credit action")
         };
-        let credit = env.records("account.move").unwrap().browse([action["res_id"].as_i64().unwrap()]).unwrap();
-        let item = credit.related(&mut tx,"invoice_line_ids").await.unwrap();
-        write(&mut tx,&item,RawVals::new().set_cell("quantity",units(1))).await.unwrap();
-        for posted in [false,true] {
+        let credit = env
+            .records("account.move")
+            .unwrap()
+            .browse([action["res_id"].as_i64().unwrap()])
+            .unwrap();
+        let item = credit.related(&mut tx, "invoice_line_ids").await.unwrap();
+        write(
+            &mut tx,
+            &item,
+            RawVals::new().set_cell("quantity", units(1)),
+        )
+        .await
+        .unwrap();
+        for posted in [false, true] {
             if posted {
-                act(&mut tx,&credit,"action_post").await.unwrap();
+                act(&mut tx, &credit, "action_post").await.unwrap();
             }
-            assert_eq!(line.cell(&mut tx,"qty_invoiced").await.unwrap(),units(2));
-            assert_eq!(line.cell(&mut tx,"qty_to_invoice").await.unwrap(),units(0));
-            assert_eq!(text(&mut tx,&order,"invoice_status").await,"invoiced");
-            nothing_to_bill(&mut tx,&order).await;
+            assert_eq!(line.cell(&mut tx, "qty_invoiced").await.unwrap(), units(2));
+            assert_eq!(
+                line.cell(&mut tx, "qty_to_invoice").await.unwrap(),
+                units(0)
+            );
+            assert_eq!(text(&mut tx, &order, "invoice_status").await, "invoiced");
+            nothing_to_bill(&mut tx, &order).await;
         }
         tx.commit().await.unwrap();
         drop(tx);
 
-        let replacement = sale.reverse(back,"action_exchange").await;
+        let replacement = sale.reverse(back, "action_exchange").await;
         sale.ship(replacement).await;
-        let mut tx=sale.sales().await;
-        let line=sale.record(&tx,"sale.order.line",sale.line);
-        assert_eq!(line.cell(&mut tx,"qty_to_invoice").await.unwrap(),units(1));
+        let mut tx = sale.sales().await;
+        let line = sale.record(&tx, "sale.order.line", sale.line);
+        assert_eq!(
+            line.cell(&mut tx, "qty_to_invoice").await.unwrap(),
+            units(1)
+        );
         drop(tx);
         sale.finish().await;
     });

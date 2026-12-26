@@ -1098,19 +1098,24 @@ impl SaleOrderLine {
         let invoiced = this.mapped(tx, SaleOrderLine::QTY_INVOICED).await?;
         let snapshots = this.as_records().cells(tx, "bundle_snapshot").await?;
         let records = this.as_records();
-        let candidates = records.browse_ids(records.rec_ids().iter().copied().enumerate().filter_map(|(i,id)| {
-            if states[i].as_deref() == Some("sale")
-                && policies[i].as_deref() == Some("order")
-                && ordered[i] > invoiced[i] && ordered[i] > delivered[i] {
-                id.as_real().or(id.origin()).map(RecId::from)
-            } else {
-                None
-            }
-        }));
-        let credited: BTreeMap<RecId,Decimal> = if candidates.is_empty() {
+        let candidates =
+            records.browse_ids(records.rec_ids().iter().copied().enumerate().filter_map(
+                |(i, id)| {
+                    if states[i].as_deref() == Some("sale")
+                        && policies[i].as_deref() == Some("order")
+                        && ordered[i] > invoiced[i]
+                        && ordered[i] > delivered[i]
+                    {
+                        id.as_real().or(id.origin()).map(RecId::from)
+                    } else {
+                        None
+                    }
+                },
+            ));
+        let credited: BTreeMap<RecId, Decimal> = if candidates.is_empty() {
             BTreeMap::new()
         } else {
-            candidates.call(tx,"_credited_returns",()).await?
+            candidates.call(tx, "_credited_returns", ()).await?
         };
         let rows = states
             .into_iter()
@@ -1128,8 +1133,12 @@ impl SaleOrderLine {
             let on_order = || -> Result<Decimal> {
                 let pending = left(ordered)?;
                 let id = records.rec_ids()[index];
-                let returned = id.as_real().or(id.origin())
-                    .and_then(|id| credited.get(&RecId::from(id))).copied().unwrap_or_default();
+                let returned = id
+                    .as_real()
+                    .or(id.origin())
+                    .and_then(|id| credited.get(&RecId::from(id)))
+                    .copied()
+                    .unwrap_or_default();
                 Ok(pending - returned.min(pending.max(Decimal::ZERO)))
             };
             let quantity = match (open, policy.as_deref()) {
@@ -1214,7 +1223,7 @@ impl SaleOrderLine {
             {
                 "upselling"
             } else if line.invoiced >= line.ordered
-                || (policy.as_deref()==Some("order") && !packages.contains(&rec_id.get()))
+                || (policy.as_deref() == Some("order") && !packages.contains(&rec_id.get()))
                 || (billed_packages.contains(&rec_id.get())
                     && (policy.as_deref() == Some("order")
                         || finished_deliveries.contains(&rec_id)))

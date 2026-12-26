@@ -70,7 +70,13 @@ struct BillClearing {
     opening_quantity: Decimal,
     #[field(float, digits = 0, string = "Opening clearing in company currency")]
     opening_value: Decimal,
-    #[field(many2one,comodel="account.move",ondelete="restrict",index=true,string="Opening clearing entry")]
+    #[field(
+        many2one,
+        comodel = "account.move",
+        ondelete = "restrict",
+        index = true,
+        string = "Opening clearing entry"
+    )]
     opening_move_id: Option<RecId>,
 }
 
@@ -281,9 +287,26 @@ impl InventoryBill {
             if !tax_items.is_empty() {
                 changes.entry(account).or_default().extend(tax_items);
             }
-            let opening=cutover::split(bills.env(),tx,company,po,product,bill,date,account,quantity,balance,reversal).await?;
-            let quantity=quantity.checked_sub(opening.quantity).ok_or_else(||Error::validation("The inventory clearing quantity exceeds decimal precision."))?;
-            let balance=balance.checked_sub(opening.value).ok_or_else(||Error::validation("The inventory clearing value exceeds decimal precision."))?;
+            let opening = cutover::split(
+                bills.env(),
+                tx,
+                company,
+                po,
+                product,
+                bill,
+                date,
+                account,
+                quantity,
+                balance,
+                reversal,
+            )
+            .await?;
+            let quantity = quantity.checked_sub(opening.quantity).ok_or_else(|| {
+                Error::validation("The inventory clearing quantity exceeds decimal precision.")
+            })?;
+            let balance = balance.checked_sub(opening.value).ok_or_else(|| {
+                Error::validation("The inventory clearing value exceeds decimal precision.")
+            })?;
             tx.execute("INSERT INTO stock_cost_bill_clearing(company_id,product_id,purchase_line_id,bill_id,bill_line_id,
               account_id,recognition_date,quantity,value,opening_quantity,opening_value,opening_move_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
               &[&company,&product,&po,&bill,&line,&account,&date,&quantity,&balance,&opening.quantity,&opening.value,&opening.entry]).await?;

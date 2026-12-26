@@ -386,7 +386,7 @@ impl DeliveredLine {
         sup: Super,
     ) -> Result<BTreeMap<RecId, Decimal>> {
         let lines = this.as_records();
-        let mut totals: BTreeMap<RecId,Decimal> = sup.call(tx, lines, ()).await?;
+        let mut totals: BTreeMap<RecId, Decimal> = sup.call(tx, lines, ()).await?;
         // Reserve the same draft and posted credits as qty_invoiced. An exchange
         // reduces the physical return balance, a correction without goods does not.
         let sql = format!(
@@ -399,10 +399,10 @@ impl DeliveredLine {
               GROUP BY f.id, f.returned HAVING SUM(i.quantity)>0",
             slots_cte()?
         );
-        for row in tx.query(&sql,&[&lines.ids()]).await? {
-            let id=RecId::from_real(row.try_get(0).map_err(decode)?)
+        for row in tx.query(&sql, &[&lines.ids()]).await? {
+            let id = RecId::from_real(row.try_get(0).map_err(decode)?)
                 .ok_or_else(|| Error::invariant("Invalid linked sales line."))?;
-            totals.insert(id,row.try_get(1).map_err(decode)?);
+            totals.insert(id, row.try_get(1).map_err(decode)?);
         }
         Ok(totals)
     }
