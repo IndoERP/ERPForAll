@@ -326,7 +326,7 @@ impl PostSettlements {
         };
         let mut due = Domain::field("operator_move_id")?.eq(false)
             & Domain::field("company_id")?.eq(id(tx, wizard, "company_id").await?)
-            & Domain::field("date")?.le(until);
+            & Domain::field("date")?.le(until.to_string());
         if let Cell::Id(program) = wizard.cell(tx, "program_id").await? {
             due = due & Domain::field("program_id")?.eq(program);
         }
