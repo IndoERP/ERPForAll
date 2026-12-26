@@ -442,9 +442,87 @@ impl OrderCost {
     }
 }
 #[extend(Production, addon = "mrp_valuation")]
-struct CostOrder {}
+struct CostOrder {
+    #[field(
+        many2many,
+        comodel = "stock.cost.adjustment",
+        compute = "_compute_settlement",
+        compute_sudo = false,
+        groups = "account.group_account_readonly",
+        string = "Settlement adjustments"
+    )]
+    mrp_settlement_ids: Vec<RecId>,
+    #[field(
+        selection,
+        selection=[("none","Nothing to approve"),("draft","Draft"),("submitted","Awaiting approval")],
+        compute = "_compute_settlement",
+        compute_sudo = false,
+        groups = "account.group_account_readonly",
+        string = "Settlement"
+    )]
+    mrp_settlement_state: Option<Arc<str>>,
+}
 #[methods(Production, addon = "mrp_valuation")]
 impl CostOrder {
+    #[compute(depends=["state"])]
+    async fn _compute_settlement(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, Production>,
+    ) -> Result<()> {
+        let mut orders = BTreeMap::<i64, (Vec<RecId>, &str)>::new();
+        for row in tx.query(SETTLEMENTS, &[&this.ids()]).await? {
+            let (ids, state) = orders
+                .entry(row.try_get(2).map_err(db)?)
+                .or_insert((Vec::new(), "none"));
+            ids.extend(RecId::from_real(row.try_get(0).map_err(db)?));
+            match row.try_get::<_, &str>(1).map_err(db)? {
+                "submitted" => *state = "submitted",
+                "draft" if *state == "none" => *state = "draft",
+                _ => {}
+            }
+        }
+        for (i, id) in this.rec_ids().iter().enumerate() {
+            let (ids, state) = id
+                .as_real()
+                .and_then(|id| orders.remove(&id.get()))
+                .unwrap_or((Vec::new(), "none"));
+            out.set(i, Self::MRP_SETTLEMENT_IDS, ids)?;
+            out.set(i, Self::MRP_SETTLEMENT_STATE, Some(state.into()))?;
+        }
+        Ok(())
+    }
+    /// Submit every prepared settlement adjustment of the order, or none of them.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_submit_settlement(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let ids = settlements(r, tx, "draft").await?;
+        run_all(r, tx, ids, "action_submit").await
+    }
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_withdraw_settlement(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let ids = settlements(r, tx, "submitted").await?;
+        run_all(r, tx, ids, "action_withdraw").await
+    }
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_approve_settlement(
+        this: &RecordSet<Production>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let r = this.ensure_one()?.as_records();
+        let ids = settlements(r, tx, "submitted").await?;
+        run_all(r, tx, ids, "action_approve").await
+    }
     #[method]
     #[rpc(effect=read)]
     async fn action_mrp_costs(this: &RecordSet<Production>, tx: &mut Transaction) -> Result<Value> {
@@ -491,6 +569,46 @@ async fn today(tx: &mut Transaction, company: i64) -> Result<Date> {
         .map_err(db)
 }
 
+/// Take one approval step on all of these adjustments, or on none of them. Each adjustment keeps
+/// its own access checks, approval request and history.
+async fn run_all(
+    r: &Records,
+    tx: &mut Transaction,
+    ids: Vec<i64>,
+    step: &'static str,
+) -> Result<()> {
+    let documents = r.env().records("stock.cost.adjustment")?;
+    tx.savepoint(async |tx| {
+        for id in ids {
+            documents.browse([id])?.call::<_, ()>(tx, step, ()).await?;
+        }
+        Ok(())
+    })
+    .await?;
+    tx.invalidate_records(r, None).await
+}
+
+const SETTLEMENTS: &str = "SELECT a.id,a.state,e.production_id FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+    JOIN stock_cost_adjustment a ON a.receipt_id=d.id AND a.kind='production_settlement'
+    WHERE e.production_id=ANY($1) ORDER BY a.id";
+/// The settlement adjustments of one order in this state, oldest first.
+async fn settlements(r: &Records, tx: &mut Transaction, state: &str) -> Result<Vec<i64>> {
+    r.check_access(tx, Operation::Read).await?;
+    tx.flush().await?;
+    tx.query(
+        "SELECT id FROM mrp_production WHERE id=$1 FOR UPDATE",
+        &[&r.int()?],
+    )
+    .await?;
+    let mut ids = Vec::new();
+    for row in tx.query(SETTLEMENTS, &[&r.ids()]).await? {
+        if row.try_get::<_, &str>(1).map_err(db)? == state {
+            ids.push(row.try_get(0).map_err(db)?);
+        }
+    }
+    Ok(ids)
+}
+
 async fn move_ids(r: &Records, tx: &mut Transaction) -> Result<Vec<i64>> {
     tx.query(
         "SELECT move_id FROM mrp_event WHERE production_id=$1 AND move_id IS NOT NULL ORDER BY id",
@@ -526,10 +644,10 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
                 "Approve outstanding conversion costs and settlement adjustments before closing.",
             ));
         }
-        let missing=tx.query("SELECT 1 FROM mrp_cost_charge c WHERE c.production_id=$1 AND NOT EXISTS(SELECT 1 FROM stock_cost_adjustment a WHERE a.mrp_charge_id=c.id) LIMIT 1",&[&oid]).await?;
+        let missing=tx.query("SELECT 1 FROM mrp_cost_charge c WHERE c.production_id=$1 AND c.amount<>COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.mrp_charge_id=c.id AND a.state='posted'),0) LIMIT 1",&[&oid]).await?;
         if !missing.is_empty() {
             return Err(Error::user(
-                "Allocate the recorded conversion charges before closing production.",
+                "Allocate the full amount of the recorded conversion charges before closing production, or lower a charge to its posted allocations.",
             ));
         }
     }

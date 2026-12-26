@@ -28,7 +28,7 @@ async fn plant() -> (erp_testkit::TestDb, Plant, Transaction) {
 }
 
 async fn plant_from(days: i32) -> (erp_testkit::TestDb, Plant, Transaction) {
-    let (db, initial) = installed(&["mrp_valuation", "purchase_stock"], false).await;
+    let (db, initial) = installed(&["mrp_valuation", "purchase_stock", "approvals"], false).await;
     let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
         .await
         .unwrap();
@@ -175,18 +175,29 @@ impl Plant {
 
     /// Prepare, submit and approve the settlement with two people. Returns the posted amounts.
     async fn settle(&self, tx: &mut Transaction, order: &Order) -> Vec<Decimal> {
-        // The accountant's clock is a day behind the company's after a change of `timezone`.
-        order
+        let accountant = order
             .record
             .with_user(self.preparer)
-            .with_context([("tz", Value::str("Pacific/Pago_Pago"))])
+            // The accountant's clock is a day behind the company's after a change of `timezone`.
+            .with_context([("tz", Value::str("Pacific/Pago_Pago"))]);
+        accountant
             .call::<_, Value>(tx, "action_mrp_settle", ())
             .await
             .unwrap();
         let documents = order.documents(tx, "production_settlement", "draft").await;
-        self.approve(tx, &documents).await;
+        accountant
+            .call::<_, ()>(tx, "action_submit_settlement", ())
+            .await
+            .unwrap();
+        order
+            .record
+            .with_user(self.manager)
+            .call::<_, ()>(tx, "action_approve_settlement", ())
+            .await
+            .unwrap();
         let mut amounts = Vec::new();
         for document in documents.iter() {
+            assert_eq!(document.cell(tx, "state").await.unwrap(), text("posted"));
             let Cell::Decimal(amount) = document.cell(tx, "amount").await.unwrap() else {
                 unreachable!("A settlement has an amount")
             };
@@ -571,5 +582,198 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         assert!(p.settle(&mut tx, &split).await.is_empty());
         split.close(&mut tx).await;
+    });
+}
+
+async fn refusal(tx: &mut Transaction, records: &Records, step: &'static str) -> String {
+    tx.savepoint(async |tx| records.call::<_, Value>(tx, step, ()).await)
+        .await
+        .unwrap_err()
+        .to_string()
+}
+
+async fn step(tx: &mut Transaction, records: &Records, name: &'static str) {
+    records.call::<_, Value>(tx, name, ()).await.unwrap();
+}
+
+#[test]
+fn a_partly_posted_charge_is_finished_later_and_a_closed_order_takes_a_late_one() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 20).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 20).await;
+        order.produce(&mut tx, 5).await;
+        order.produce(&mut tx, 5).await;
+        let wages = p.debit_wip(&mut tx, 1_000_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &order, wages, 1_000_000, p.f.today)
+            .await
+            .unwrap();
+        let approver = charge.with_user(p.manager);
+        step(&mut tx, &charge, "action_allocate").await;
+        step(&mut tx, &charge, "action_submit_allocations").await;
+        // The preparer cannot approve, and nothing is posted by trying.
+        refusal(&mut tx, &charge, "action_approve_allocations").await;
+        let waiting = order
+            .documents(&mut tx, "conversion_cost", "submitted")
+            .await;
+        assert_eq!(waiting.len(), 2);
+        step(
+            &mut tx,
+            &waiting.iter().next().unwrap().with_user(p.manager),
+            "action_approve",
+        )
+        .await;
+
+        // A pump breaks on the next day, so the second half can no longer post on its own date.
+        let day = timezone(&mut tx, p.f.company, "Pacific/Kiritimati").await;
+        let bin: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &[&p.warehouse],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let broken = p.f.purpose(&mut tx, "Broken goods").await;
+        let scrap = create(
+            &mut tx,
+            "stock.scrap",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(p.f.company))
+                .set_cell("product_id", Cell::Id(order.product))
+                .set_cell("location_id", Cell::Id(bin))
+                .set_cell("scrap_location_id", Cell::Id(broken))
+                .set_cell("scrap_qty", Cell::Decimal(Decimal::ONE)),
+        )
+        .await;
+        scrap
+            .call::<_, ()>(&mut tx, "action_validate", ())
+            .await
+            .unwrap();
+        let late = refusal(&mut tx, &approver, "action_approve_allocations").await;
+        assert!(late.contains("Later inventory postings"), "{late}");
+        let early = refusal(&mut tx, &charge, "action_reset").await;
+        assert!(early.contains("Withdraw"), "{early}");
+        step(&mut tx, &charge, "action_withdraw_allocations").await;
+        step(&mut tx, &charge, "action_reset").await;
+        assert_eq!(
+            charge.cell(&mut tx, "allocation_state").await.unwrap(),
+            text("open")
+        );
+        for (field, value, reason) in [
+            ("amount", Cell::Decimal(400_000.into()), "less than"),
+            ("cost_element", text("machine"), "Part of this charge"),
+        ] {
+            let error = tx
+                .savepoint(async |tx| {
+                    charge
+                        .write(tx, RawVals::new().set_cell(field, value))
+                        .await
+                })
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+        }
+        charge
+            .write(&mut tx, RawVals::new().set_cell("date", Cell::Date(day)))
+            .await
+            .unwrap();
+        let open = order
+            .record
+            .call::<_, ()>(&mut tx, "action_close", ())
+            .await
+            .unwrap_err();
+        assert!(open.to_string().contains("full amount"), "{open}");
+        step(&mut tx, &charge, "action_allocate").await;
+        step(&mut tx, &charge, "action_submit_allocations").await;
+        step(&mut tx, &approver, "action_approve_allocations").await;
+        assert_eq!(
+            charge.cell(&mut tx, "allocation_state").await.unwrap(),
+            text("posted")
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        // Ten pumps cost 200,000 each, and one of them is gone.
+        assert_eq!(order.stock_value(&mut tx).await, 1_800_000.into());
+        assert!(p.settle(&mut tx, &order).await.is_empty());
+        order.close(&mut tx).await;
+
+        let bill = p.debit_wip(&mut tx, 300_000, day).await;
+        let charge = p.charge(&mut tx, &order, bill, 300_000, day).await.unwrap();
+        step(&mut tx, &charge, "action_allocate").await;
+        step(&mut tx, &charge, "action_submit_allocations").await;
+        step(
+            &mut tx,
+            &charge.with_user(p.manager),
+            "action_approve_allocations",
+        )
+        .await;
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert_eq!(order.stock_value(&mut tx).await, 2_070_000.into());
+        assert_eq!(
+            order.record.cell(&mut tx, "state").await.unwrap(),
+            text("closed")
+        );
+    });
+}
+
+#[test]
+fn two_orders_share_a_debit_and_every_allocation_keeps_its_own_approval() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 20).await;
+        let first = p.order(&mut tx, "backflush", 5).await;
+        first.produce(&mut tx, 2).await;
+        first.produce(&mut tx, 3).await;
+        let second = p.order(&mut tx, "backflush", 5).await;
+        second.produce(&mut tx, 5).await;
+        enable(&mut tx, p.f.company, "approvals.cost_adjustments").await;
+        let wages = p.debit_wip(&mut tx, 1_000_000, p.f.today).await;
+        let charge = p
+            .charge(&mut tx, &first, wages, 700_000, p.f.today)
+            .await
+            .unwrap();
+        let other = p
+            .charge(&mut tx, &second, wages, 700_000, p.f.today)
+            .await
+            .unwrap();
+        step(&mut tx, &charge, "action_allocate").await;
+        let short = refusal(&mut tx, &other, "action_allocate").await;
+        assert!(short.contains("has 300000 left"), "{short}");
+        other
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("amount", Cell::Decimal(300_000.into())),
+            )
+            .await
+            .unwrap();
+        step(&mut tx, &other, "action_allocate").await;
+        for (charge, documents) in [(&charge, 2), (&other, 1)] {
+            step(&mut tx, charge, "action_submit_allocations").await;
+            refusal(&mut tx, charge, "action_approve_allocations").await;
+            step(
+                &mut tx,
+                &charge.with_user(p.manager),
+                "action_approve_allocations",
+            )
+            .await;
+            let decisions = tx
+                .query(
+                    "SELECT 1 FROM stock_cost_adjustment a
+                     JOIN ir_approval_request q ON q.target_model='stock.cost.adjustment' AND q.document_id=a.id
+                     JOIN ir_approval_decision d ON d.request_id=q.id AND d.approved AND d.reviewer_id=$2
+                     WHERE a.mrp_charge_id=$1 AND a.state='posted' AND a.approved_by=$2 AND a.submitted_by=$3",
+                    &[&charge.int().unwrap(), &p.manager, &p.preparer],
+                )
+                .await
+                .unwrap();
+            assert_eq!(decisions.len(), documents);
+        }
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert_eq!(first.stock_value(&mut tx).await, 1_200_000.into());
+        assert_eq!(second.stock_value(&mut tx).await, 800_000.into());
+        first.close(&mut tx).await;
+        second.close(&mut tx).await;
     });
 }

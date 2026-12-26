@@ -16,7 +16,15 @@ These steps need inventory accounting with a **Work in progress** account on the
 
 While an order is open, each receipt takes the cost of its own units: the material cost at the planned quantity, divided over the planned output. It does not matter whether the material was issued at once or together with each batch. A receipt never takes more than the order still has in work in progress. Units that come back after rework or unbuild return at the cost with which they left.
 
-When production is finished, the settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and submits the adjustments, and another Accounting Manager approves them. The order can then be closed.
+### Wages, machine time and late bills
+
+First post the wages, overhead or vendor bill as a debit on the work in progress account. When production is finished, select **Add conversion charge** on the order and choose that debit. **Allocate to receipts** divides the charge over the finished goods. **Submit allocations** sends all of them for approval, and another Accounting Manager uses **Approve and post allocations**. Nothing is posted when one allocation cannot be. One debit can serve several orders until its amount is used.
+
+If only a part of a charge is posted and the rest must change, withdraw the submitted allocations and reset the drafts. The posted part stays. Correct the date or the amount and allocate again: only the open part is divided, over the receipts that have none of it yet. A bill that arrives after the order was closed is charged in the same way, and the order stays closed.
+
+### Settle and close
+
+The settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and **Submit settlement**, and another Accounting Manager uses **Approve and post settlement**. The **Cost settlement** tab lists the adjustments. The order can then be closed. Closing also requires that every recorded charge is posted in full.
 
 ### Open orders at go-live
 
