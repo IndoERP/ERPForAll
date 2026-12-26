@@ -301,6 +301,17 @@ async fn report() {
             .await
             .unwrap();
     }
+    // the analysis nets the credit against the contract, as the report does below
+    let net: Decimal = tx
+        .query(
+            "SELECT SUM(net_amount) FROM account_recurring_period \
+             WHERE entry_kind = 'deferred_revenue'",
+            &[],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    assert_eq!(net, num("210"));
     let rid = xml_id(&mut tx, "account_reporting", "report_deferrals").await;
     credited_dimensions(&mut tx, rid, other).await;
     tx.commit().await.unwrap();

@@ -448,6 +448,28 @@ async fn a_credit_note_keeps_the_service_period_and_offsets_the_deferral() {
             (d(2024, 4, 14), dec("140")),
         ]
     );
+    // the analysis takes the credit note off what its invoice recognizes in the same month
+    let analysis: Vec<(Decimal, Decimal)> = tx
+        .query(
+            "SELECT SUM(net_amount), SUM(amount) FROM account_recurring_period \
+             WHERE entry_kind = 'deferred_revenue' \
+             GROUP BY date_trunc('month', date) ORDER BY date_trunc('month', date)",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(
+        analysis,
+        vec![
+            (dec("170"), dec("170")),
+            (dec("-170"), dec("750")),
+            (dec("0"), dec("620")),
+            (dec("0"), dec("280")),
+        ]
+    );
 }
 
 #[tokio::test]
