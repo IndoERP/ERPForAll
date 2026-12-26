@@ -144,7 +144,7 @@ fn declarations() -> Result<Vec<SettingDecl>> {
     let declarations = vec![
         picking_policy()?,
         company(SettingDecl::boolean(REPLENISH_ON_ORDER, "Replenish on order (MTO)", Company, false)?,
-            "Warehouse", 15, "Activates the Replenish on Order (MTO) route so confirmed demand automatically procures upstream transfers.")?,
+            "Warehouse", 15, "Activates the Replenish on Order (MTO) route for stock moves that trigger another rule. Sales orders ship from stock: an order for a product on this route cannot be confirmed.")?,
         company(SettingDecl::integer("stock.horizon_days", "Replenishment horizon (days)", Company, 365, (1, 3650))?,
             "Planning", 20, "Default: 365 days. Allowed: 1 to 3650 days. Bounds incoming and outgoing moves included in replenishment forecasts.")?,
         company(SettingDecl::selection(MONTH, "Annual count month", Company, "12", &[
