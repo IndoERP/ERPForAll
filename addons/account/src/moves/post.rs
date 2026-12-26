@@ -2119,7 +2119,7 @@ async fn authorize(tx: &mut Transaction, moves: &Records, what: &str) -> Result<
     moves.check_access(tx, Operation::Write).await
 }
 
-fn db(error: impl std::fmt::Display) -> Error {
+pub(super) fn db(error: impl std::fmt::Display) -> Error {
     Error::db(format!(
         "A journal entry could not be read for posting: {error}"
     ))

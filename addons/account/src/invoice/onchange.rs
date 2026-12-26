@@ -417,23 +417,32 @@ async fn recompute_move_totals(
     let move_type = head.move_type.as_deref().unwrap_or("entry");
     if move_type == "entry" {
         let lines = entry.related(tx, "line_ids").await?;
-        let mut total = Decimal::ZERO;
+        // The stored total (`moves::refresh_entry_totals`), without a conversion: an amount in
+        // another currency than the entry's does not count.
+        let home = head.currency == head.company_currency;
+        let (mut debit, mut credit) = (Decimal::ZERO, Decimal::ZERO);
+        let mut mixed = false;
         for line in lines.iter() {
             // Avoid virtual generated `debit` on in-memory records; derive debit side from stored
             // `balance` and `amount_currency`.
             let balance = amount(&line.cell(tx, "balance").await?, "balance")?;
             let amt_curr = amount(&line.cell(tx, "amount_currency").await?, "amount_currency")?;
-            if balance > Decimal::ZERO {
-                let add = if !amt_curr.is_zero() {
-                    amt_curr
-                } else {
-                    balance
-                };
-                total = add_total(total, add)?;
-            } else if balance.is_zero() && amt_curr > Decimal::ZERO {
-                total = add_total(total, amt_curr)?;
+            let currency = id_of(&line.cell(tx, "currency_id").await?, "currency_id")?;
+            let value = if home && !balance.is_zero() {
+                balance
+            } else if currency.is_none_or(|currency| currency == head.currency) {
+                amt_curr
+            } else {
+                mixed |= balance > Decimal::ZERO;
+                Decimal::ZERO
+            };
+            if value > Decimal::ZERO {
+                debit = add_total(debit, value)?;
+            } else {
+                credit = add_total(credit, -value)?;
             }
         }
+        let total = if mixed { credit } else { debit };
         entry
             .write_base(
                 tx,

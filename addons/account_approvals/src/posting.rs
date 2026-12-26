@@ -209,8 +209,12 @@ async fn review(
     let journal: i64 = row.try_get(5).map_err(db)?;
     let code: &str = row.try_get(6).map_err(db)?;
     let digest: &str = row.try_get(7).map_err(db)?;
+    // the items of a journal entry hold its amount in company currency at the rates it is posted at
+    let booked: Option<Decimal> = row.try_get(8).map_err(db)?;
     let home_amount = if currency == home {
         amount
+    } else if let Some(booked) = booked {
+        booked
     } else {
         convert(
             source.env(),

@@ -653,6 +653,105 @@ async fn a_currency_without_rates_is_refused_by_name() {
     h.cleanup().await.unwrap();
 }
 
+/// The total of an entry is in the entry's currency, also when its items are not.
+#[tokio::test]
+async fn an_entry_total_never_adds_amounts_of_different_currencies() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx).await;
+    let on = day(2026, 6, 15);
+    let model = moves(&tx, b.company);
+    let foreign = |vals: RawVals| vals.set_cell("currency_id", Cell::Id(b.eur));
+    let debit = |currency: i64, own: &'static str| {
+        let amounts = [("balance", "1600"), ("amount_currency", own)];
+        line(b.bank, currency, &amounts)
+    };
+    let credit = |currency: i64, own: &'static str| {
+        let amounts = [("balance", "-1600"), ("amount_currency", own)];
+        line(b.income, currency, &amounts)
+    };
+    let spot = converted(&mut tx, &b, num("1600"), b.usd, b.eur, on).await;
+    let cases = [
+        // an entry in company currency with a foreign debit
+        (
+            entry(&b, on, vec![debit(b.eur, "100"), credit(b.usd, "-1600")]),
+            num("1600"),
+        ),
+        // an entry in a foreign currency: the side that is in that currency counts
+        (
+            foreign(entry(
+                &b,
+                on,
+                vec![debit(b.eur, "100"), credit(b.usd, "-1600")],
+            )),
+            num("100"),
+        ),
+        (
+            foreign(entry(
+                &b,
+                on,
+                vec![debit(b.usd, "1600"), credit(b.eur, "-90")],
+            )),
+            num("90"),
+        ),
+        // no side is, so the debit is converted at the entry date
+        (
+            foreign(entry(
+                &b,
+                on,
+                vec![debit(b.usd, "1600"), credit(b.usd, "-1600")],
+            )),
+            spot,
+        ),
+    ];
+    let mut ids = Vec::new();
+    for (vals, total) in &cases {
+        let created = try_create(&model, &mut tx, vals.clone()).await.unwrap();
+        assert_eq!(decimal(&created, &mut tx, "amount_total").await, *total);
+        ids.extend(created.ids());
+    }
+    // the same statement for several entries at once, and for another currency of one entry
+    let vals = cases.iter().map(|(vals, _)| vals.clone()).collect();
+    let batch = model.create(&mut tx, vals).await.unwrap();
+    for (id, (_, total)) in batch.ids().into_iter().zip(&cases) {
+        let entry = batch.browse([id]).unwrap();
+        assert_eq!(decimal(&entry, &mut tx, "amount_total").await, *total);
+    }
+    let first = model.browse([ids[0]]).unwrap();
+    for (currency, total) in [(b.eur, "100"), (b.usd, "1600")] {
+        let vals = RawVals::new().set_cell("currency_id", Cell::Id(currency));
+        try_write(&first, &mut tx, vals).await.unwrap();
+        assert_eq!(decimal(&first, &mut tx, "amount_total").await, num(total));
+    }
+
+    // totals of an earlier version are corrected; the one that needs a rate is left alone
+    tx.execute(
+        "UPDATE account_move SET amount_total = 7 WHERE id = ANY($1)",
+        &[&ids],
+    )
+    .await
+    .unwrap();
+    erp_addon_account::moves::restate_entry_totals(
+        &mut tx,
+        &erp_sdk::migrations::SemverVersion::new(1, 50, 0),
+    )
+    .await
+    .unwrap();
+    let totals: Vec<Decimal> = tx
+        .query(
+            "SELECT amount_total FROM account_move WHERE id = ANY($1) ORDER BY id",
+            &[&ids],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(totals, [num("1600"), num("100"), num("90"), num("7")]);
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
 #[tokio::test]
 async fn given_amounts_are_kept() {
     let h = harness().await;
