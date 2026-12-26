@@ -237,7 +237,7 @@ impl Plan {
             && actor.scope().is_none();
         if (!direct || source.env().su()) && policy.try_get::<_, bool>(5).map_err(db)? {
             return Err(Error::access(
-                "Submit this automated workflow as an individual user.",
+                "Submit this document as an individual user, because its workflow runs automatically. If another operation created the document, ask an administrator to exclude it in the workflow's conditions.",
             ));
         }
         let authority = policy
