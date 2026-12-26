@@ -525,3 +525,38 @@ fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
         fiscal_close(&mut tx, b.f.company, end).await.unwrap();
     });
 }
+
+async fn selected(tx: &mut Transaction, action:&str, model:&str, ids:&[i64]) -> Value {
+    let action = xid(tx,"valuation",action).await;
+    tx.env().records("ir.actions.server").unwrap().call(tx,"erp_run",(action,model.to_owned(),ids.to_vec())).await.unwrap()
+}
+
+#[test]
+fn opening_list_actions_keep_each_review_separate_when_a_count_is_wrong() {
+    run(|| async {
+        let (_db,mut b,mut tx) = costed("average").await;
+        let mut ids = Vec::new();
+        for qty in [10,9,10] {
+            b.f.item = item(&mut tx).await;
+            b.on_hand(&mut tx,10).await;
+            ids.push(b.draft(&mut tx,"opening",b.f.today,qty,qty*50_000).await.int().unwrap());
+        }
+        let model = "stock.cost.adjustment";
+        selected(&mut tx,"action_submit_inventory",model,&ids).await;
+        b.hand_over(&mut tx,b.reviewer).await;
+        let Value::Json(result) = selected(&mut tx,"action_approve_inventory",model,&ids).await else {
+            panic!("Expected an inventory review summary")
+        };
+        let message=result["params"]["message"].as_str().unwrap();
+        assert!(message.contains("Processed 2. Failed 1.") && message.contains("Standard component"),"{message}");
+        let state = tx.query("SELECT state, submitted_by::bigint,approved_by::bigint FROM stock_cost_adjustment WHERE id=ANY($1) ORDER BY id", &[&ids]).await.unwrap();
+        assert_eq!(state.len(),3);
+        for (r,expected) in state.iter().zip(["posted","submitted","posted"]) {
+            assert_eq!(r.get::<_,String>(0),expected);
+            assert_eq!(r.get::<_,i64>(1),b.operator);
+            assert_eq!(r.get::<_,Option<i64>>(2),(expected=="posted").then_some(b.reviewer));
+        }
+        selected(&mut tx,"action_approve_inventory",model,&ids).await;
+        assert_eq!(posted(&mut tx,b.stock).await,whole(1_000_000));
+    });
+}

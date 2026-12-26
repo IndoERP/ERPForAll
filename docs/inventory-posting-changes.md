@@ -22,6 +22,8 @@ If an earlier version accepted such a change, every receipt and delivery of the 
 
 ## Openings and dates of cost adjustments
 
+To review several products, select the openings or period closes in **Inventory Cost Adjustments** and choose **Submit Openings and Closes** under **Actions**. A different Accounting Manager selects the submitted documents and chooses **Approve Openings and Closes**. A failed product is named in the result and stays at its previous step. Refresh the list before correcting and retrying those documents.
+
 The opening stock of a product can be entered after its first standard price and still have the first day of the book as its date. The stock is valued at the standard price, and the difference to the opening amount goes to the cost variance account. An opening that is imported from the general ledger keeps the amount of the ledger: post **New standard cost** again to move its difference. A product with an opening or a movement in the book takes no further opening.
 
 To correct a posted **Opening inventory** amount under moving average or FIFO, create a **Receipt cost correction** in the same book. Select the opening distribution as **Original Receipt**. Enter the signed difference in total cost and give the reason. A second manager approves it. The entry uses the original opening clearing account and divides the correction between stock still held and goods already issued. It leaves quantities unchanged. Imported opening debits require reconciliation with their original general ledger entries.

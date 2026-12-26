@@ -1,6 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <erp>
+  <record id="action_submit_inventory" model="ir.actions.server">
+    <field name="name">Submit Openings and Closes</field>
+    <field name="model_id" ref="model_stock_cost_adjustment"/>
+    <field name="binding_model_id" ref="model_stock_cost_adjustment"/>
+    <field name="binding_view_types">list</field>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_user'))]"/>
+    <field name="state">valuation_submit</field>
+  </record>
+  <record id="action_approve_inventory" model="ir.actions.server">
+    <field name="name">Approve Openings and Closes</field>
+    <field name="model_id" ref="model_stock_cost_adjustment"/>
+    <field name="binding_model_id" ref="model_stock_cost_adjustment"/>
+    <field name="binding_view_types">list</field>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_manager'))]"/>
+    <field name="state">valuation_approve</field>
+  </record>
   <record id="view_cost_adjustment_list" model="ir.ui.view">
     <field name="name">stock.cost.adjustment.list</field>
     <field name="model">stock.cost.adjustment</field>
