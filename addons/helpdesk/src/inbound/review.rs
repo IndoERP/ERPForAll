@@ -107,15 +107,19 @@ impl Review {
         let Cell::Str(body) = w.cell(tx, "body").await? else {
             return Err(Error::validation("Enter the verified customer message."));
         };
-        if ticket.cell(tx, "state").await? == Cell::Str("resolved".into()) {
+        let state = ticket.cell(tx, "state").await?;
+        if state == Cell::Str("resolved".into()) {
             ticket.call::<_, ()>(tx, "action_reopen", ()).await?;
         }
         // A ticket made for this message shows its agent who wrote, as an imported one does.
         let sender: Option<String> = row.try_get(2).map_err(|_| bad())?;
-        if let Some(sender) = sender
-            && ticket.cell(tx, "partner_id").await? == Cell::Null
-            && ticket.cell(tx, "email_from").await? == Cell::Null
-        {
+        let anonymous = ticket.cell(tx, "partner_id").await? == Cell::Null
+            && ticket.cell(tx, "email_from").await? == Cell::Null;
+        let opening = anonymous && state == Cell::Str("new".into()) && tx.query(
+            "SELECT FROM helpdesk_update WHERE ticket_id=$1 AND kind IN ('customer','agent','promise') LIMIT 1",
+            &[&ticket.int()?],
+        ).await?.is_empty();
+        if let Some(sender) = sender && anonymous {
             let vals = RawVals::new().set_cell("email_from", Cell::Str(sender.into()));
             crate::workflow::managed_write(tx, &ticket, vals).await?;
         }
@@ -126,7 +130,9 @@ impl Review {
             let content = text("content")?.to_owned();
             crate::portal::attach_public(tx, &ticket, update, text("filename")?, content).await?;
         }
-        crate::workflow::public_reply(tx, &ticket, false).await?;
+        if !opening {
+            crate::workflow::public_reply(tx, &ticket, false).await?;
+        }
         tx.execute(
             "UPDATE helpdesk_incoming SET disposition='reviewed',ticket_id=$1,files=NULL WHERE id=$2",
             &[&ticket.int()?, &receipt.int()?],

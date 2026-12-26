@@ -122,7 +122,13 @@ fn the_queue_shows_a_ticket_until_the_reporter_is_answered() {
         assert_eq!(cell(&w, ticket, "state").await, Cell::Str("open".into()));
         assert_eq!(replied(&w).await, [ticket]);
 
-        // An installation that had this conversation before the upgrade shows it too.
+        // A second message may precede the first response from support.
+        let unanswered = w.ticket().await;
+        say(&w, "portal_reply", unanswered).await;
+        assert_eq!(cell(&w, unanswered, "first_response_at").await, Cell::Null);
+        assert!(replied(&w).await.contains(&unanswered));
+
+        // An installation that had these conversations before the upgrade shows both.
         let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -132,6 +138,10 @@ fn the_queue_shows_a_ticket_until_the_reporter_is_answered() {
         upgrade(&mut tx).await;
         tx.commit().await.unwrap();
         drop(tx);
+        let mut waiting = replied(&w).await;
+        waiting.sort_unstable();
+        assert_eq!(waiting, [ticket, unanswered]);
+        say(&w, "agent_reply", unanswered).await;
         assert_eq!(replied(&w).await, [ticket]);
 
         say(&w, "agent_reply", ticket).await;

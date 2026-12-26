@@ -1,8 +1,13 @@
 -- SPDX-License-Identifier: MIT OR Apache-2.0
--- Open tickets whose reporter wrote after the last public answer. The first message of a new
--- ticket is its request, not a reply. The id gives the order: the time can be equal, or cut to seconds.
+-- Portal requests live on the ticket. An opening email also has a customer update, so only
+-- later messages count as replies. The id gives the order when timestamps are equal.
 UPDATE helpdesk_ticket t SET customer_replied = true
- WHERE t.state <> 'resolved' AND t.first_response_at IS NOT NULL
+ WHERE t.state <> 'resolved'
+   AND (t.first_response_at IS NOT NULL
+        OR NOT EXISTS (SELECT FROM helpdesk_incoming i
+                        WHERE i.ticket_id = t.id AND i.disposition IN ('new', 'reviewed'))
+        OR EXISTS (SELECT FROM helpdesk_update u
+                    WHERE u.ticket_id = t.id AND u.kind = 'customer' OFFSET 1))
    AND (SELECT u.kind FROM helpdesk_update u
          WHERE u.ticket_id = t.id AND u.kind IN ('customer', 'agent', 'promise')
          ORDER BY u.id DESC LIMIT 1) = 'customer';

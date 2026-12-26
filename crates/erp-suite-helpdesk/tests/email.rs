@@ -211,6 +211,7 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         // The agent who must verify the sender sees the address, and nobody can change it.
         let sender = Cell::Str("reporter@example.org".into());
         assert_eq!(record.cell(&mut tx, "email_from").await.unwrap(), sender);
+        assert_eq!(record.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(false));
         let forged = RawVals::new().set_cell("email_from", Cell::Str("a@example.org".into()));
         let refused = tx
             .savepoint(async |tx| record.write(tx, forged).await)
@@ -472,6 +473,35 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
         assert_eq!(published[0].get::<_, String>(0), "photo.jpg");
         assert_eq!(published[0].get::<_, Vec<u8>>(1), b"photo");
         assert!(published[0].get::<_, bool>(2));
+
+        // A ticket made for reviewed mail starts with a request, even when there is no agent
+        // answer before the next customer message. The upgrade gives the same answers.
+        let opened = create(
+            &mut tx,
+            "helpdesk.ticket",
+            named("Printer offline").set_cell("team_id", Cell::Id(team)),
+        ).await;
+        let fresh = tx.env().records("helpdesk.ticket").unwrap().browse([opened]).unwrap();
+        for (key, replied) in [("4/8", false), ("4/11", true)] {
+            let incoming: i64 = tx.query(
+                "SELECT id::bigint FROM helpdesk_incoming WHERE delivery_key=$1",
+                &[&key],
+            ).await.unwrap()[0].get(0);
+            review.write(&mut tx, choose(opened).set_cell("incoming_id", Cell::Id(incoming))).await.unwrap();
+            review.call::<_, Value>(&mut tx, "action_publish", ()).await.unwrap();
+            assert_eq!(fresh.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(replied));
+            let refused = tx.savepoint(async |tx| review.call::<_, Value>(tx, "action_publish", ()).await).await.unwrap_err();
+            assert!(refused.message().contains("already been processed"));
+            tx.flush().await.unwrap();
+            tx.execute("UPDATE helpdesk_ticket SET customer_replied=false WHERE id=$1", &[&opened]).await.unwrap();
+            let migration = include_str!("../../../addons/helpdesk/migrations/1.10/post-tickets.sql");
+            for step in migration.split_inclusive(";\n") {
+                tx.execute(step, &[]).await.unwrap();
+            }
+            tx.invalidate_all().await.unwrap();
+            assert_eq!(fresh.cell(&mut tx, "customer_replied").await.unwrap(), Cell::Bool(replied));
+        }
+        assert!(waiting(&mut tx).await.is_empty());
         let ticket = tx
             .env()
             .records("helpdesk.ticket")
