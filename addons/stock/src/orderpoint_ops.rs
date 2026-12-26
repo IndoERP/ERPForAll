@@ -22,6 +22,49 @@ fn db_err(e: impl std::error::Error + Send + Sync + 'static) -> Error {
     Error::db("A replenishment rule could not be read.").with_source(e)
 }
 
+/// A selected route must actually supply this location. Never turn a missing
+/// internal supply rule into an unrelated receipt from a vendor.
+async fn pull_rule(
+    tx: &mut Transaction,
+    env: &Env,
+    route: i64,
+    company: i64,
+    destination: i64,
+) -> Result<(i64, i64, i64, bool)> {
+    crate::features::require(env, tx, crate::features::ROUTES, "Advanced routes").await?;
+    let selection = env.records("stock.route")?.browse([route])?;
+    let target = env.records("stock.location")?.browse([destination])?;
+    selection.check_access(tx, Operation::Read).await?;
+    target.check_access(tx, Operation::Read).await?;
+    let rules = tx.query(
+        "SELECT r.id, src.id, t.id, r.procure_method = 'make_to_order'
+         FROM stock_rule r JOIN stock_route rt ON rt.id = r.route_id
+         JOIN stock_location src ON src.id = r.location_src_id
+         JOIN stock_picking_type t ON t.id = r.picking_type_id
+         WHERE rt.id = $1 AND rt.active AND (rt.company_id IS NULL OR rt.company_id = $2)
+           AND r.active AND (r.company_id IS NULL OR r.company_id = $2)
+           AND r.location_dest_id = $3 AND r.action IN ('pull', 'pull_push')
+           AND src.active AND src.id <> $3 AND src.usage = 'internal'
+           AND (src.company_id IS NULL OR src.company_id = $2)
+           AND t.active AND t.company_id = $2 AND t.code = 'internal'
+         ORDER BY r.sequence, r.id LIMIT 1",
+        &[&route, &company, &destination],
+    ).await?;
+    let Some(row) = rules.first() else {
+        let (Cell::Str(name), Cell::Str(place)) = (selection.cell(tx, "name").await?, target.cell(tx, "name").await?) else {
+            return Err(Error::invariant("Missing route or location name."));
+        };
+        return Err(Error::user(format!("Route '{name}' has no active internal pull rule supplying '{place}'.")));
+    };
+    let rule = row.try_get(0).map_err(db_err)?;
+    let source = row.try_get(1).map_err(db_err)?;
+    let operation = row.try_get(2).map_err(db_err)?;
+    for (model, id) in [("stock.rule", rule), ("stock.location", source), ("stock.picking.type", operation)] {
+        env.records(model)?.browse([id])?.check_access(tx, Operation::Read).await?;
+    }
+    Ok((rule, source, operation, row.try_get(3).map_err(db_err)?))
+}
+
 /// Read the company's configured replenishment horizon in days (`stock.horizon_days`).
 pub async fn company_horizon_days(tx: &mut Transaction, company_id: i64) -> Result<i64> {
     let env = tx.env().sudo(true).with_company(company_id)?;
@@ -342,9 +385,8 @@ impl StockWarehouseOrderpoint {
         Ok(())
     }
 
-    /// Execute manual replenishment (`Order Once`) for this reordering rule, creating a receipt
-    /// through the warehouse's receiving steps (or delegating to `action_replenish_buy` if a Buy
-    /// route is selected).
+    /// Order Once follows the selected Buy or internal pull route. Only a rule without
+    /// a route uses the warehouse's default receiving steps.
     #[method]
     #[rpc(effect = write)]
     pub async fn action_replenish(
@@ -354,6 +396,8 @@ impl StockWarehouseOrderpoint {
         let records = this.as_records().clone();
         records.check_access(tx, Operation::Write).await?;
         let id = records.ensure_one()?.int()?;
+        records.lock_for_update(tx, true).await?;
+        tx.invalidate_records(&records, Some(&["qty_to_order"])).await?;
         let to_order = match records.cell(tx, "qty_to_order").await? {
             Cell::Decimal(v) => v,
             _ => Decimal::ZERO,
@@ -392,34 +436,36 @@ impl StockWarehouseOrderpoint {
         let policy: String = r.try_get(8).map_err(db_err)?;
         let dock: Option<i64> = r.try_get(9).map_err(db_err)?;
 
-        // Check if the chosen route uses a `buy` rule and purchase_stock exposes `action_replenish_buy`
-        if let Some(rid) = route_id {
-            let has_buy: i64 = tx
+        let env = records.env();
+        let (source, dock, picking_type_id, pull) = if let Some(rid) = route_id {
+            let buy = tx.query(
+                "SELECT 1 FROM stock_rule WHERE route_id = $1 AND action = 'buy' AND active
+                 AND (company_id IS NULL OR company_id = $2) AND location_dest_id = $3 LIMIT 1",
+                &[&rid, &company_id, &location_id],
+            ).await?;
+            if !buy.is_empty() {
+                return records.call::<(), Value>(tx, "action_replenish_buy", ()).await;
+            }
+            let (rule, source, operation, mto) = pull_rule(tx, env, rid, company_id, location_id).await?;
+            (source, location_id, operation, Some((rule, mto)))
+        } else {
+            let dock = dock.ok_or_else(|| Error::user("Set the input location on the warehouse."))?;
+            let vendor: i64 = tx
                 .query(
-                    "SELECT count(*)::int8 FROM stock_rule \
-                     WHERE route_id = $1 AND action = 'buy' AND active IS TRUE",
-                    &[&rid],
+                    "SELECT id::int8 FROM stock_location WHERE usage = 'supplier' AND active
+                     AND (company_id IS NULL OR company_id = $1) ORDER BY id LIMIT 1",
+                    &[&company_id],
                 )
-                .await?[0]
+                .await?
+                .first()
+                .ok_or_else(|| Error::user("No active Vendors location found for replenishment."))?
                 .try_get(0)
                 .map_err(db_err)?;
-            if has_buy > 0 {
-                return records
-                    .call::<(), Value>(tx, "action_replenish_buy", ())
-                    .await;
-            }
-            crate::features::require(
-                records.env(),
-                tx,
-                crate::features::ROUTES,
-                "Advanced routes",
-            )
-            .await?;
-        }
-
-        // Otherwise create a replenishment incoming transfer into `location_id`, received at the
-        // warehouse's own stock location in the warehouse's steps.
-        let dock = dock.ok_or_else(|| Error::user("Set the input location on the warehouse."))?;
+            let operation = in_type_id.ok_or_else(|| {
+                Error::user("Warehouse has no incoming operation type for replenishment.")
+            })?;
+            (vendor, dock, operation, None)
+        };
         let steps = if dock == location_id {
             Vec::new()
         } else {
@@ -434,24 +480,10 @@ impl StockWarehouseOrderpoint {
             )
             .await?
         };
-        let vendor_loc: i64 = tx
-            .query(
-                "SELECT id::int8 FROM stock_location WHERE usage = 'supplier' AND active IS TRUE ORDER BY id LIMIT 1",
-                &[],
-            )
-            .await?
-            .first()
-            .ok_or_else(|| Error::user("No active Vendors location found for replenishment."))?
-            .try_get(0)
-            .map_err(db_err)?;
-        let picking_type_id = in_type_id.ok_or_else(|| {
-            Error::user("Warehouse has no incoming operation type for replenishment.")
-        })?;
-        let env = records.env();
         let mut pick_vals = RawVals::new();
         pick_vals.insert("company_id".into(), Cell::Id(company_id));
         pick_vals.insert("picking_type_id".into(), Cell::Id(picking_type_id));
-        pick_vals.insert("location_id".into(), Cell::Id(vendor_loc));
+        pick_vals.insert("location_id".into(), Cell::Id(source));
         pick_vals.insert("location_dest_id".into(), Cell::Id(dock));
         pick_vals.insert("origin".into(), Cell::Str(op_name.clone().into()));
         let created_pick = env
@@ -471,9 +503,15 @@ impl StockWarehouseOrderpoint {
         mv_vals.insert("product_id".into(), Cell::Id(product_id));
         mv_vals.insert("product_uom_qty".into(), Cell::Decimal(to_order));
         mv_vals.insert("uom_id".into(), Cell::Id(uom_id));
-        mv_vals.insert("location_id".into(), Cell::Id(vendor_loc));
+        mv_vals.insert("location_id".into(), Cell::Id(source));
         mv_vals.insert("location_dest_id".into(), Cell::Id(dock));
         mv_vals.insert("origin".into(), Cell::Str(op_name.clone().into()));
+        if let Some((rule, mto)) = pull {
+            mv_vals.insert("rule_id".into(), Cell::Id(rule));
+            if mto {
+                mv_vals.insert("procure_method".into(), Cell::Str("make_to_order".into()));
+            }
+        }
         let created_move = env.records("stock.move")?.create(tx, vec![mv_vals]).await?;
         tx.flush().await?;
         let scheduled = DateTime::now();

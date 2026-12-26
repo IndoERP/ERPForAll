@@ -208,3 +208,70 @@ fn a_rule_rounds_to_its_multiple_and_receives_in_the_warehouse_steps() {
         tx.rollback().await.unwrap();
     });
 }
+
+#[test]
+fn order_once_pulls_real_stock_from_the_warehouse_named_by_the_rule() {
+    run(async {
+        let (_db, orm) = installed().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let main = xmlid(&mut tx, "base", "main_company").await;
+        let piece = xmlid(&mut tx, "uom", "product_uom_unit").await;
+        let (_, stock, _, vendor) = places(&mut tx, main).await;
+        let supplier = create(
+            &mut tx, main, "stock.warehouse",
+            RawVals::new()
+                .set_cell("name", text("Supply warehouse"))
+                .set_cell("code", text("SUP"))
+                .set_cell("company_id", Cell::Id(main)),
+        ).await;
+        let source: i64 = tx.query("SELECT lot_stock_id FROM stock_warehouse WHERE id=$1", &[&supplier]).await.unwrap()[0].get(0);
+        let operation = picking_type(&mut tx, supplier, "internal").await;
+        let receipt = picking_type(&mut tx, supplier, "incoming").await;
+        let route = create(
+            &mut tx, main, "stock.route",
+            RawVals::new().set_cell("name", text("Supply from SUP")).set_cell("company_id", Cell::Id(main)),
+        ).await;
+        let point = rule(&mut tx, main, piece, "20", "100").await;
+        point.write(&mut tx, RawVals::new().set_cell("route_id", Cell::Id(route))).await.unwrap();
+        let Cell::Id(product) = point.cell(&mut tx, "product_id").await.unwrap() else { panic!("missing product") };
+        let point_id = point.int().unwrap();
+        let refused = point.call::<(), Value>(&mut tx, "action_replenish", ()).await.unwrap_err();
+        assert!(refused.message().contains("Supply from SUP"), "{refused}");
+        let rule_id = create(
+            &mut tx, main, "stock.rule",
+            RawVals::new()
+                .set_cell("name", text("Supply from warehouse"))
+                .set_cell("company_id", Cell::Id(main))
+                .set_cell("route_id", Cell::Id(route))
+                .set_cell("action", text("pull"))
+                .set_cell("location_src_id", Cell::Id(source))
+                .set_cell("location_dest_id", Cell::Id(stock))
+                .set_cell("picking_type_id", Cell::Id(operation)),
+        ).await;
+        tx.commit().await.unwrap();
+        done_move(&orm, &(main, receipt), product, (vendor, source), "300", "2026-01-01 12:00:00", None).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let point = tx.env().with_company(main).unwrap().records("stock.warehouse.orderpoint").unwrap().browse([point_id]).unwrap();
+        let picking = order_once(&mut tx, &point).await;
+        let row = &tx.query(
+            "SELECT p.location_id, p.location_dest_id, p.picking_type_id, m.rule_id, m.product_uom_qty
+             FROM stock_picking p JOIN stock_move m ON m.picking_id=p.id WHERE p.id=$1",
+            &[&picking],
+        ).await.unwrap()[0];
+        assert_eq!((row.get(0),row.get(1),row.get(2),row.get(3)), (source,stock,operation,rule_id));
+        assert_eq!(row.get::<_, Decimal>(4), dec("100"));
+        let again = point.call::<(), Value>(&mut tx, "action_replenish", ()).await.unwrap_err();
+        assert!(again.message().contains("Nothing to replenish"), "{again}");
+        tx.commit().await.unwrap();
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        call(&mut tx, main, picking, "button_validate").await;
+        for (location, quantity) in [(stock, "100"), (source, "200")] {
+            let actual: Decimal = tx.query(
+                "SELECT sum(quantity) FROM stock_quant WHERE product_id=$1 AND location_id=$2",
+                &[&product, &location],
+            ).await.unwrap()[0].get(0);
+            assert_eq!(actual, dec(quantity));
+        }
+        tx.rollback().await.unwrap();
+    });
+}
