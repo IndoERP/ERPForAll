@@ -9,7 +9,7 @@
       <xpath expr="//field[@name='partner_shipping_id']" position="after">
         <field name="warehouse_id" string="Warehouse"
                readonly="state not in ('draft', 'sent')"
-               domain="[('company_id', '=', company_id), ('active', '=', True), ('delivery_steps', '=', 'ship_only'), ('delivery_route_id', '!=', False)]"
+               domain="[('company_id', '=', company_id), ('active', '=', True), '|', ('delivery_route_id', '!=', False), ('delivery_steps', 'in', ['pick_ship', 'pick_pack_ship'])]"
                options="{'no_create': True, 'no_open': True}"/>
         <field name="direct_delivery_id" readonly="1" invisible="not direct_delivery_id"
                options="{'no_create': True}"/>
