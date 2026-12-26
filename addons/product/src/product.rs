@@ -594,7 +594,10 @@ impl ProductProduct {
     }
 
     /// Compute price_extra as sum of PTAV extra prices.
-    #[compute(depends = ["product_template_attribute_value_ids"])]
+    #[compute(depends = [
+        "product_template_attribute_value_ids",
+        "product_template_attribute_value_ids.price_extra"
+    ])]
     async fn _compute_price_extra(
         this: &RecordSet<ProductProduct>,
         tx: &mut Transaction,

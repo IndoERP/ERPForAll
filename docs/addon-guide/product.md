@@ -527,6 +527,13 @@ text follows the company of its product through the template value: a manager of
 neither finds nor reads, changes or deletes it (`SPEC-PRODUCT-172`, BUG-146). There are
 no predefined custom text records, matching the reference's user-created-data contract.
 
+The extra price of a value on one product is `price_extra` of `product.template.attribute.value`. It is
+edited under **Extra Prices** on the product form (`attribute_value_ids` of `product.template`; the
+values themselves come from the attribute lines). A change reaches `price_extra` and `lst_price` of the
+variants that have the value at once, and replaces a sales price typed on such a variant, as a change
+of the product's `list_price` does. `default_extra_price` of a value is only copied to products that
+get the value later.
+
 <a id="attribute-upgrade-1-2"></a>
 ### Upgrade to product 1.4
 

@@ -222,6 +222,15 @@ pub struct ProductTemplate {
     )]
     pub attribute_line_ids: Vec<RecId>,
 
+    /// Values of the attribute lines, each with its extra price.
+    #[field(
+        one2many,
+        comodel = "product.template.attribute.value",
+        inverse_name = "product_tmpl_id",
+        string = "Extra Prices"
+    )]
+    pub attribute_value_ids: Vec<RecId>,
+
     /// Vendor pricing and lead times.
     #[field(
         one2many,
