@@ -320,11 +320,87 @@ async fn approvals_of_the_month_count_whatever_their_dates(mut office: Office) {
     assert_eq!(office.amounts(&allowance, person, "ID_PPH21").await, [0]);
 }
 
+/// The fields that a BPA1 needs for one employee whose whole pay is salary.
+fn salary_only(employee: i64, gross: i64) -> serde_json::Value {
+    json!({ employee.to_string(): {
+        "Position": "Staff", "SalaryPensionJhtTht": gross, "OtherBenefit": 0,
+        "IncomeTaxBenefit": 0, "Honorarium": 0, "InsurancePaidByEmployer": 0, "Natura": 0,
+        "TantiemBonusThr": 0, "PensionContributionJhtThtFee": 0, "Zakat": 0
+    }})
+}
+
+/// The settlement of a permanent employee leaves out the fees of the months before, which were
+/// taxed and filed on BP21, also when service counts from the first fee.
+async fn each_recipient_type_is_settled_on_its_own(mut office: Office) {
+    let kind = |recipient: &str| {
+        RawVals::new()
+            .set_cell("id_tax_recipient", Cell::Str(recipient.into()))
+            .set_cell("id_ptkp", Cell::Str("TK/0".into()))
+    };
+    let person = office.employee("Permanent since June").await;
+    let until = |vals: RawVals, month, last| {
+        vals.set_cell("date_end", Cell::Date(day(2026, month, last)))
+    };
+    office
+        .contract(person, day(2026, 4, 1), until(kind("professional"), 5, 31))
+        .await;
+    let since_april = kind("employee").set_cell("id_service_start", Cell::Date(day(2026, 4, 1)));
+    office.contract(person, day(2026, 6, 1), since_april).await;
+    let switched = office.employee("Permanent since 16 June").await;
+    office
+        .contract(switched, day(2026, 6, 1), until(kind("professional"), 6, 15))
+        .await;
+    office
+        .contract(switched, day(2026, 6, 16), until(kind("employee"), 6, 30))
+        .await;
+    office.approve_months(4..=5).await;
+    let june = office.month(6, &[]).await;
+    office.approve(&june).await;
+    // half a month as each type: 5% on half of the fee, and no TER below 5,400,000
+    assert_eq!(
+        office.amounts(&june, switched, "ID_PPH21").await,
+        [-125_000, 0]
+    );
+    let extra = json!({
+        person.to_string(): { "Position": "Staff" },
+        switched.to_string(): {
+            "Position": "Staff", "TaxObjectCode": "21-100-07", "Rate": "5", "Document": "Other",
+            "DocumentNumber": "FEE/06", "DocumentDate": "2026-06-30",
+            "IDPlaceOfBusinessActivityOfIncomeRecipient": "0000000000000001000000"
+        }
+    });
+    let salaries = office.export(&june, "bpmp", extra.clone()).await.unwrap();
+    assert_eq!(salaries.matches("<MmPayroll>").count(), 2, "{salaries}");
+    let fees = office.export(&june, "bp21", extra).await.unwrap();
+    assert_eq!(fees.matches("<Bp21>").count(), 1, "{fees}");
+    for file in [salaries, fees] {
+        assert!(file.contains("<Gross>5000000</Gross>"), "{file}");
+    }
+
+    office.approve_months(7..=11).await;
+    let december = office.month(12, &[]).await;
+    office.approve(&december).await;
+    let (tax, kept) = office.lines(&december, person, "ID_PPH21").await.remove(0);
+    assert_eq!(kept["annual_gross"], 70_000_000);
+    assert_eq!(kept["employment_months"], 7);
+    assert_eq!(kept["annual_due"], 625_000);
+    assert_eq!(tax, 575_000);
+    let file = office
+        .export(&december, "bpa1", salary_only(person, 70_000_000))
+        .await
+        .unwrap();
+    assert!(
+        file.contains("<TaxPeriodMonthStart>6</TaxPeriodMonthStart>"),
+        "{file}"
+    );
+}
+
 async fn yearly_tax() {
-    let (_db, orm, companies) = companies(1).await;
+    let (_db, orm, companies) = companies(2).await;
     let mut open = companies.into_iter();
     let mut office = async || Office::open(&orm, open.next().unwrap()).await;
     approvals_of_the_month_count_whatever_their_dates(office().await).await;
+    each_recipient_type_is_settled_on_its_own(office().await).await;
 }
 #[test]
 fn income_tax_is_settled_on_the_whole_month_and_year() {

@@ -172,6 +172,13 @@ async fn refuse(tx: &mut Transaction, env: &Env, problems: Problems) -> Result<(
         .collect();
     Err(Error::validation(messages.join("\n")))
 }
+/// December, and the month in which employment ends, settle the income tax of the year.
+fn settles_year(recipient: &str, employment_end: Option<Date>, period: Date) -> bool {
+    let month_of = |day: Date| (day.ymd().0, day.ymd().1);
+    recipient == "employee"
+        && (period.ymd().1 == 12
+            || employment_end.is_some_and(|end| month_of(end) == month_of(period)))
+}
 const PROFILE_FIELDS: &[&str] = &[
     "id",
     "employee_id",
@@ -250,6 +257,11 @@ impl CalcRow<'_> {
             ))
         })
     }
+    fn recipient(&self) -> Result<&str> {
+        text_of(self.profile.get("id_tax_recipient")).map_err(|_| {
+            Error::validation("Select the Indonesian PPh 21 recipient type on the contract.")
+        })
+    }
     fn regular(&self) -> bool {
         self.run_kind == "regular"
     }
@@ -268,9 +280,7 @@ impl CalcRow<'_> {
             Date::from_days(segment_end.days() + 1).ymd().1 != segment_end.ymd().1;
         // Collect once on the closing segment, including a genuine mid-month departure.
         let bpjs_due = regular && last_segment && (calendar_month_ends || end == Some(segment_end));
-        let recipient = text_of(self.profile.get("id_tax_recipient")).map_err(|_| {
-            Error::validation("Select the Indonesian PPh 21 recipient type on the contract.")
-        })?;
+        let recipient = self.recipient()?;
         audit.integer("monthly_basic_wage", monthly);
         audit.integer("fixed_allowances", fixed);
         audit.text("recipient", recipient);
@@ -571,8 +581,8 @@ impl CalcRow<'_> {
             "ID_PPH21" => {
                 let gross = self.prior_line("ID_TAX_GROSS")?;
                 let (y, m, _) = self.period.ymd();
-                let final_month = recipient == "employee"
-                    && (m == 12 || end.is_some_and(|d| d.ymd().0 == y && d.ymd().1 == m));
+                let final_month = settles_year(recipient, end, self.period);
+                let paid = prior.paid(recipient);
                 if final_month && prior.unverified_year
                     || (recipient == "employee" || recipient == "monthly_temp")
                         && prior.unverified_month
@@ -595,10 +605,12 @@ impl CalcRow<'_> {
                                 "Service start is after this tax period.",
                             ));
                         }
-                        let months = i64::from(m - if sy == y { sm } else { 1 } + 1);
-                        let annual_gross = add(prior.annual.gross, gross)?;
+                        let first =
+                            prior.first_month(recipient, if sy == y { sm } else { 1 }, m);
+                        let months = i64::from(m - first + 1);
+                        let annual_gross = add(paid.annual.gross, gross)?;
                         let deductions =
-                            add(prior.annual.deducted, self.prior_line("ID_TAX_DEDUCTION")?)?;
+                            add(paid.annual.deducted, self.prior_line("ID_TAX_DEDUCTION")?)?;
                         let calculation = valid(statute::annual_calculation(
                             text_of(self.profile.get("id_ptkp"))?,
                             annual_gross,
@@ -613,15 +625,15 @@ impl CalcRow<'_> {
                         audit.integer("ptkp", calculation.ptkp);
                         audit.integer("taxable_income", calculation.taxable);
                         audit.integer("annual_due", calculation.tax);
-                        audit.integer("already_withheld", prior.annual.withheld);
+                        audit.integer("already_withheld", paid.annual.withheld);
                         calculation
                             .tax
-                            .checked_sub(prior.annual.withheld)
+                            .checked_sub(paid.annual.withheld)
                             .ok_or_else(|| Error::validation("Annual withholding overflow."))?
                     }
                     "employee" | "monthly_temp" => {
                         let ptkp = text_of(self.profile.get("id_ptkp"))?;
-                        let base = add(prior.monthly.gross, gross)?;
+                        let base = add(paid.monthly.gross, gross)?;
                         let rate = valid(statute::monthly_rate(ptkp, base))?;
                         audit.text("ter_annex", valid(statute::ter_category(ptkp))?);
                         audit.text(
@@ -630,9 +642,9 @@ impl CalcRow<'_> {
                         );
                         audit.integer("basis", base);
                         audit.integer("rate_bps", rate);
-                        audit.integer("already_withheld", prior.monthly.withheld);
+                        audit.integer("already_withheld", paid.monthly.withheld);
                         valid(statute::monthly_tax(ptkp, base))?
-                            .checked_sub(prior.monthly.withheld)
+                            .checked_sub(paid.monthly.withheld)
                             .ok_or_else(|| Error::validation("Monthly withholding overflow."))?
                     }
                     "daily" => {
@@ -800,12 +812,12 @@ impl IndonesiaRun {
             if !matches!(header.get("structure_id"), Some(Value::Int(_))) {
                 ensure_single_structure(tx, this.env(), company, start, period, &employees).await?;
             }
-            let (year, month, _) = period.ymd();
-            let mut annual = month == 12;
+            let mut annual = false;
             for context in &contexts {
                 let profile = map(context.get("indonesian_payroll_profile"))?;
-                annual |= opt_date(profile.get("id_employment_end"))?
-                    .is_some_and(|d| d.ymd().0 == year && d.ymd().1 == month);
+                let recipient = text_of(profile.get("id_tax_recipient"))?;
+                let end = opt_date(profile.get("id_employment_end"))?;
+                annual |= settles_year(recipient, end, period);
             }
             history::load(
                 tx,
@@ -849,11 +861,8 @@ impl IndonesiaRun {
                     .checked_neg()
                     .ok_or_else(|| Error::validation("PPh 21 amount overflow."))?;
                 prior
-                    .annual
-                    .add(gross, deducted, withheld, period.ymd().1)?;
-                prior
-                    .monthly
-                    .add(gross, deducted, withheld, period.ymd().1)?;
+                    .paid_mut(calc.recipient()?)
+                    .add([gross, deducted, withheld], true)?;
             }
             amounts.push(audit.output(value));
         }
