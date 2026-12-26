@@ -43,7 +43,7 @@ pub struct FileRequest {
         comodel = "documents.document",
         readonly,
         copy = false,
-        ondelete = "restrict"
+        ondelete = "set null"
     )]
     pub document_id: Option<RecId>,
 }
