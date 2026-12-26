@@ -65,8 +65,7 @@ fn d(value: &str) -> (Decimal, Decimal) {
 #[test]
 fn bill_control_drives_billed_quantities_the_status_and_the_bill_buttons() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_modules(&db, &["purchase_stock"]).await;
+        let (_db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -482,8 +481,7 @@ fn bill_control_drives_billed_quantities_the_status_and_the_bill_buttons() {
 #[test]
 fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install(&db).await;
+        let (db, orm) = installed(&["purchase"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -733,8 +731,7 @@ fn the_setting_decides_new_products_and_an_upgrade_fills_existing_orders() {
 fn installing_purchase_over_products_takes_the_stored_bill_control_or_the_default() {
     for (stored, expected) in [(None, "receive"), (Some("purchase"), "purchase")] {
         run(async move {
-            let db = TestDb::builder().pool_size(8).create().await.unwrap();
-            let orm = install_module(&db, "product").await;
+            let (db, orm) = installed(&["product"]).await;
             let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
             let washer = tx
                 .env()
@@ -812,8 +809,7 @@ async fn bill_state(tx: &mut Transaction, bill: i64) -> String {
 #[test]
 fn cancelled_purchases_take_their_draft_bills_along_and_keep_the_billed_floor() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_modules(&db, &["purchase"]).await;
+        let (db, orm) = installed(&["purchase"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -990,8 +986,7 @@ fn cancelled_purchases_take_their_draft_bills_along_and_keep_the_billed_floor() 
 #[test]
 fn service_po_bills_ordered_qty_second_receipt_creates_second_bill_and_reversal_links_po() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install(&db).await;
+        let (db, orm) = installed(&["purchase"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();

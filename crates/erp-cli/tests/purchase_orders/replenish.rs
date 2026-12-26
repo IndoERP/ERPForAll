@@ -4,8 +4,7 @@ use super::*;
 #[test]
 fn a_manual_buy_rule_creates_one_vendor_rfq_only_below_minimum() {
     run_body(|| async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (_db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let env = tx.env().with_company(company).unwrap();
@@ -181,8 +180,7 @@ fn a_manual_buy_rule_creates_one_vendor_rfq_only_below_minimum() {
 #[test]
 fn shared_destination_keeps_buy_rules_local_and_requires_complete_local_access() {
     run_body(|| async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();

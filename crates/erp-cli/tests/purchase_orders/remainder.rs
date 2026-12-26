@@ -36,8 +36,7 @@ fn partial_receipt_backorder_bills_only_the_next_delivery() {
 
 fn short_receipt(always: bool) {
     run(async move {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_modules(&db, &["purchase_stock", "purchase_three_way_match"]).await;
+        let (db, orm) = installed(&["purchase_stock", "purchase_three_way_match"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -570,8 +569,7 @@ fn short_receipt(always: bool) {
 #[test]
 fn only_purchase_users_see_match_evidence_and_manual_items_stay_unlinked() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_three_way_match").await;
+        let (_db, orm) = installed(&["purchase_three_way_match"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();

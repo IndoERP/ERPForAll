@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Return an actual vendor receipt through installed Purchase and Stock actions.
 
-use super::{Catalog, act, catalog, dec, install_module, line_vals, order, run, text, user, xmlid};
+use super::{Catalog, act, catalog, dec, installed, line_vals, order, run, text, user, xmlid};
 use erp_orm::{FieldAccessImpl, FieldOp, Operation, SUPERUSER_ID};
 use erp_sdk::prelude::*;
 use erp_sdk::{Decimal, ErrorKind};
@@ -10,8 +10,7 @@ use erp_testkit::TestDb;
 #[test]
 fn actual_vendor_receipt_returns_only_its_own_completed_quantity() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (db, orm) = installed(&["purchase_stock"]).await;
         let mut setup = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -294,8 +293,7 @@ fn return_route_refuses_unreadable_configuration_field() {
 }
 
 async fn check_hidden_route(hidden: HiddenRoute) {
-    let db = TestDb::builder().pool_size(8).create().await.unwrap();
-    let installed = install_module(&db, "purchase_stock").await;
+    let (db, installed) = installed(&["purchase_stock"]).await;
     let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
         .await
         .unwrap();
@@ -669,8 +667,7 @@ async fn on_hand(tx: &mut Transaction, company: i64, location: i64, product: i64
 #[test]
 fn a_short_direct_receipt_counts_completed_goods_in_the_purchase_unit() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -841,8 +838,7 @@ fn a_short_direct_receipt_counts_completed_goods_in_the_purchase_unit() {
 #[test]
 fn a_direct_vendor_bill_traces_the_received_purchase_line() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (_db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
             .await
             .unwrap();
@@ -1218,8 +1214,7 @@ async fn cancel_blocked(tx: &mut Transaction, order: &Records) -> bool {
 #[test]
 fn received_purchases_keep_what_happened_downstream() {
     run(async {
-        let db = TestDb::builder().pool_size(8).create().await.unwrap();
-        let orm = install_module(&db, "purchase_stock").await;
+        let (db, orm) = installed(&["purchase_stock"]).await;
         let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
         let company = xmlid(&mut tx, "base", "main_company").await;
         let catalog = catalog(&mut tx, company).await;
