@@ -33,7 +33,7 @@ Clicking **CRM** in the sidebar opens **CRM Overview** (`CRM → Overview`), giv
 2. Click **+ Submit Lead** directly in the **CRM Overview** header to open the **Submit Lead** modal wizard without leaving the dashboard:
    * Enter **Enquiry or lead name**, optional **Business Name**, **Contact Name**, **Email**, and **Phone**.
    * Verify **Company**, choose **Source**, **Region**, and **Next Step**, then click **Submit Lead**.
-3. ERPForAll creates the lead immediately, evaluates active **Assignment and Scoring Rules** to calculate its **Lead Score** and assign the right **Sales Team**, and updates the dashboard counters.
+3. ERPForAll creates the lead immediately, evaluates active **Assignment and Scoring Rules** to calculate its **Lead Score** and assign the right **Sales Team**, and updates the dashboard counters. A **Source** that has the name of an existing campaign source also counts under it in **Campaign Attribution**.
 
 ![CRM Overview brings together open lead and opportunity counters, pipeline stage summaries, personal follow-ups, and one-click lead submission.](../assets/user-manual/sales/crm-overview.webp)
 

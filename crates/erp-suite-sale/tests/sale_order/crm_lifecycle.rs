@@ -1199,3 +1199,124 @@ fn rules_assign_a_lead_typed_by_a_manager_and_the_salesperson_brings_the_team() 
     });
 }
 
+#[test]
+fn a_submitted_lead_finds_its_customer_and_its_campaign_source() {
+    run(async {
+        let (db, installed) = install_crm().await;
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let w = world(&mut setup).await;
+        admin(&mut setup).await;
+        let seller = user(&mut setup, "crm.phone", "group_sale_salesman").await;
+        team(&mut setup, "Phones", seller).await;
+        let indonesia = xmlid(&mut setup, "base", "id").await;
+        let own = xmlid(&mut setup, "base", "main_partner").await;
+        setup
+            .env()
+            .with_company(w.company)
+            .unwrap()
+            .records("res.partner")
+            .unwrap()
+            .browse([own])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_cell("country_id", Cell::Id(indonesia)),
+            )
+            .await
+            .unwrap();
+        let mut customers = Vec::new();
+        for (name, phone) in [
+            ("Toko Makmur", "+62 812-3456-7890"),
+            ("Toko Sentosa", "0813 1111 2222"),
+        ] {
+            customers.push(
+                partner(
+                    &mut setup,
+                    RawVals::new()
+                        .set_cell("name", Cell::Str(name.into()))
+                        .set_cell("phone", Cell::Str(phone.into())),
+                )
+                .await,
+            );
+        }
+        let exhibition = setup
+            .env()
+            .records("utm.source")
+            .unwrap()
+            .create(
+                &mut setup,
+                vec![RawVals::new().set_cell("name", Cell::Str("Exhibition Jakarta".into()))],
+            )
+            .await
+            .unwrap()
+            .int()
+            .unwrap();
+        setup.commit().await.unwrap();
+        drop(setup);
+        let orm = policy_orm(&db, &installed).await;
+        let mut tx = orm
+            .begin_with(
+                erp_orm::UserId::new(seller).unwrap(),
+                Context::new().with_company_id(w.company),
+            )
+            .await
+            .unwrap();
+        let env = tx.env();
+        for (name, phone, source, customer, known) in [
+            (
+                "Written locally",
+                "0812 3456 7890",
+                " exhibition jakarta",
+                customers[0],
+                Some(exhibition),
+            ),
+            (
+                "Written internationally",
+                "+62 813-1111-2222",
+                "Exhibition%",
+                customers[1],
+                None,
+            ),
+        ] {
+            let wizard = env
+                .records("crm.submit.wizard")
+                .unwrap()
+                .create(
+                    &mut tx,
+                    vec![
+                        RawVals::new()
+                            .set_cell("name", Cell::Str(name.into()))
+                            .set_cell("company_name", Cell::Str("Toko".into()))
+                            .set_cell("phone", Cell::Str(phone.into()))
+                            .set_cell("source", Cell::Str(source.into())),
+                    ],
+                )
+                .await
+                .unwrap();
+            let _: Value = wizard.call(&mut tx, "action_submit", ()).await.unwrap();
+            let lead = env
+                .records("crm.lead")
+                .unwrap()
+                .search(&mut tx, &erp_sdk::Domain::field("name").unwrap().eq(name))
+                .await
+                .unwrap();
+            assert_eq!(many2one(&mut tx, &lead, "source_id").await, known);
+            assert_eq!(text(&mut tx, &lead, "source").await.trim(), source.trim());
+            let action: Value = lead.call(&mut tx, "action_qualify", ()).await.unwrap();
+            let wizard = env
+                .records("crm.qualify.wizard")
+                .unwrap()
+                .browse([action_record(&action)])
+                .unwrap();
+            assert_eq!(text(&mut tx, &wizard, "choice").await, "existing");
+            assert_eq!(
+                many2one(&mut tx, &wizard, "partner_id").await,
+                Some(customer)
+            );
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
