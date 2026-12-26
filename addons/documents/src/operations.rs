@@ -47,6 +47,11 @@ enum VersionMutation {
     SetSource(i64),
 }
 
+/// Set while a copy made from a document is filed. The copy keeps the business record of its
+/// source, so filing it links nothing new.
+#[derive(Default)]
+pub struct FilingCopy(pub bool);
+
 fn includes(vals: &RawVals, fields: &[&str]) -> bool {
     vals.iter().any(|(field, _)| fields.contains(&field))
         || vals
@@ -942,7 +947,10 @@ async fn archive_from(
         for (field, id) in &source.links {
             set_id(&mut vals, field, *id);
         }
-        let document = env.records(DOCUMENT)?.create(tx, vec![vals]).await?;
+        tx.extension::<FilingCopy>().0 = true;
+        let created = env.records(DOCUMENT)?.create(tx, vec![vals]).await;
+        tx.extension::<FilingCopy>().0 = false;
+        let document = created?;
         let document_id = document.ensure_one()?.int()?;
         append(tx, env, document_id, name, file, None).await?;
         *tx.extension::<VersionMutation>() = VersionMutation::SetSource(document_id);
