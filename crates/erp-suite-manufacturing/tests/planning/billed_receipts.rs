@@ -692,14 +692,7 @@ fn a_batch_validates_receipts_of_different_products() {
         tx.commit().await.unwrap();
         drop(tx);
         let orm = policy_orm(&db, &initial).await;
-        let begin = async || {
-            orm.begin_with(
-                UserId::new(operator).unwrap(),
-                Context::new().with_company_id(f.company),
-            )
-            .await
-            .unwrap()
-        };
+        let begin = || session(&orm, operator, f.company);
         let mut tx = begin().await;
         let mut receipts = Vec::new();
         for item in [f.item, other] {
