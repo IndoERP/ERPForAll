@@ -83,7 +83,9 @@ fn scoped_project_resumes_and_import_receipt_is_atomic() {
             company,
             users,
         } = retail::install(&db).await;
-        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        let mut setup = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
         let admin = UserId::new(
             setup
                 .query("SELECT id FROM res_users WHERE login='catalog-base'", &[])
