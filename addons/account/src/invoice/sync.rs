@@ -362,50 +362,97 @@ async fn load_increments(
 ///
 /// A tax without an account of its own follows the product line. Posting can move that line to another
 /// account afterwards (goods received, not invoiced), and a credit note copies the new account. The tax
-/// has to leave the account it was booked to. Several candidates give no entry: the tax then follows
-/// the line, as on any other document.
+/// has to leave the account it was booked to. When the original has several, it is the only one without
+/// another line, as long as all other lines kept their account, or else the one that the product gets
+/// on such a document. Without either the tax follows the line, as on any other document.
 async fn reversed_tax_accounts(
     tx: &mut Transaction,
+    env: &Env,
     invoices: &[Invoice],
 ) -> Result<BTreeMap<(i64, i64), i64>> {
+    fn db(error: impl std::fmt::Display) -> Error {
+        Error::db(format!("A reversed tax account could not be read: {error}"))
+    }
     let refunds: Vec<i64> = invoices
         .iter()
         .filter(|i| is_refund(&i.move_type))
         .map(|i| i.id)
         .collect();
+    let mut found = BTreeMap::new();
     if refunds.is_empty() {
-        return Ok(BTreeMap::new());
+        return Ok(found);
     }
     tx.flush().await?;
     let rows = tx
         .query(
-            "SELECT line, tax, CASE WHEN count(DISTINCT account) = 1 THEN min(account)
-                               ELSE min(account) FILTER (WHERE NOT shared) END
-             FROM (SELECT l.id AS line, r.tax_id AS tax, t.account_id AS account, l.account_id AS own,
-                          EXISTS (SELECT 1 FROM account_move_line p
-                                  WHERE p.move_id = src.move_id AND p.display_type = 'product'
-                                    AND p.account_id = t.account_id) AS shared
+            "SELECT o.line, o.tax, o.used,
+                    ARRAY(SELECT DISTINCT p.account_id FROM account_move_line p
+                          JOIN account_move_line_account_tax_rel x ON x.account_move_line_id = p.id
+                                                                  AND x.account_tax_id = o.tax
+                          WHERE p.move_id = m.id AND p.id <> o.source AND p.display_type = 'product'),
+                    o.product, m.company_id, m.move_type::text, m.journal_id, m.date
+             FROM (SELECT l.id AS line, r.tax_id AS tax, src.id AS source, src.move_id AS original,
+                          src.product_id AS product, array_agg(DISTINCT t.account_id) AS used
                    FROM account_move_line l
                    JOIN account_move_line src ON src.id = l.analytic_reversal_line_id
                                              AND src.account_id = l.account_id
-                   JOIN account_move_line t ON t.move_id = src.move_id AND t.display_type = 'tax'
-                   JOIN account_tax_repartition_line r ON r.id = t.tax_repartition_line_id
+                   JOIN account_move_line_account_tax_rel x ON x.account_move_line_id = src.id
+                   JOIN account_tax_repartition_line r ON r.tax_id = x.account_tax_id
                                                       AND r.account_id IS NULL
-                   WHERE l.move_id = ANY($1) AND l.display_type = 'product') used
-             GROUP BY line, tax
-             HAVING NOT bool_or(account = own)
-                AND (count(DISTINCT account) = 1
-                     OR count(DISTINCT account) FILTER (WHERE NOT shared) = 1)",
+                   JOIN account_move_line t ON t.move_id = src.move_id AND t.display_type = 'tax'
+                                           AND t.tax_repartition_line_id = r.id
+                   WHERE l.move_id = ANY($1) AND l.display_type = 'product'
+                   GROUP BY l.id, r.tax_id, src.id
+                   HAVING NOT bool_or(t.account_id = src.account_id)) o
+             JOIN account_move m ON m.id = o.original",
             &[&refunds],
         )
         .await?;
-    let id = |row: &erp_sdk::Row, index: usize| -> Result<i64> {
-        row.try_get(index)
-            .map_err(|e| Error::db(format!("A reversed tax account could not be read: {e}")))
-    };
-    rows.iter()
-        .map(|row| Ok(((id(row, 0)?, id(row, 1)?), id(row, 2)?)))
-        .collect()
+    let mut unclear = BTreeMap::<_, Vec<_>>::new();
+    for row in &rows {
+        let key = (row.try_get(0).map_err(db)?, row.try_get(1).map_err(db)?);
+        let used: Vec<i64> = row.try_get(2).map_err(db)?;
+        let others: Vec<i64> = row.try_get(3).map_err(db)?;
+        let mut free = used.iter().filter(|account| !others.contains(account));
+        let certain = match (used.as_slice(), free.next(), free.next()) {
+            ([account], ..) => Some(*account),
+            // Another line that was moved too could have left this account as well.
+            (_, Some(account), None) if others.iter().all(|a| used.contains(a)) => Some(*account),
+            _ => None,
+        };
+        if let Some(account) = certain {
+            found.insert(key, account);
+        } else if let Some(product) = row.try_get::<_, Option<i64>>(4).map_err(db)? {
+            let original: (i64, bool, Option<i64>, Option<Date>) = (
+                row.try_get(5).map_err(db)?,
+                is_sale(row.try_get(6).map_err(db)?),
+                row.try_get(7).map_err(db)?,
+                row.try_get(8).map_err(db)?,
+            );
+            unclear
+                .entry(original)
+                .or_default()
+                .push((key, product, used));
+        }
+    }
+    for ((company, sale, journal, date), lines) in unclear {
+        let accounts = crate::product_accounts::propose(
+            tx,
+            &env.with_company(company)?,
+            company,
+            sale,
+            journal,
+            date,
+            &lines.iter().map(|(_, product, _)| *product).collect(),
+        )
+        .await?;
+        for (key, product, used) in lines {
+            if let Some(account) = accounts.get(&product).filter(|a| used.contains(a)) {
+                found.insert(key, *account);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// Every journal item of the invoices.
@@ -761,7 +808,7 @@ async fn sync(tx: &mut Transaction, env: &Env, move_ids: &[i64], mode: SyncMode)
     check_journals(tx, env, &invoices).await?;
     let increments = load_increments(tx, env, &invoices).await?;
     let lines = load_lines(tx, env, &invoices).await?;
-    let reversed_accounts = reversed_tax_accounts(tx, &invoices).await?;
+    let reversed_accounts = reversed_tax_accounts(tx, env, &invoices).await?;
     let foreign_bills: Vec<_> = invoices
         .iter()
         .filter(|i| {

@@ -74,6 +74,15 @@ impl Buyer {
     }
 
     async fn order(&self, tx: &mut Transaction, quantity: i64) -> (Records, Records) {
+        self.order_of(tx, &[self.f.item], quantity).await
+    }
+
+    async fn order_of(
+        &self,
+        tx: &mut Transaction,
+        products: &[i64],
+        quantity: i64,
+    ) -> (Records, Records) {
         let supplier = create(
             tx,
             "res.partner",
@@ -88,12 +97,14 @@ impl Buyer {
                 .set_cell("partner_id", Cell::Id(supplier.int().unwrap()))
                 .set_commands(
                     "order_line",
-                    [Command::Create(
-                        RawVals::new()
-                            .set_cell("product_id", Cell::Id(self.f.item))
-                            .set_cell("product_qty", Cell::Decimal(whole(quantity)))
-                            .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE))),
-                    )],
+                    products.iter().map(|product| {
+                        Command::Create(
+                            RawVals::new()
+                                .set_cell("product_id", Cell::Id(*product))
+                                .set_cell("product_qty", Cell::Decimal(whole(quantity)))
+                                .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE))),
+                        )
+                    }),
                 ),
         )
         .await;
@@ -165,6 +176,44 @@ impl Buyer {
         bill
     }
 
+    /// Bill an order together with one unit of a service, all with this tax.
+    async fn bill_with_service(
+        &self,
+        tx: &mut Transaction,
+        order: &Records,
+        service: i64,
+        account: i64,
+        tax: i64,
+    ) -> Records {
+        let taxed = || Command::Set(vec![RecId::from_real(tax).unwrap()]);
+        let bill = document(tx, order, "action_create_vendor_bill", "account.move").await;
+        bill.related(tx, "invoice_line_ids")
+            .await
+            .unwrap()
+            .write(tx, RawVals::new().set_commands("tax_ids", [taxed()]))
+            .await
+            .unwrap();
+        bill.write(
+            tx,
+            RawVals::new().set_commands(
+                "invoice_line_ids",
+                [Command::Create(
+                    RawVals::new()
+                        .set_cell("name", text("Handling"))
+                        .set_cell("product_id", Cell::Id(service))
+                        .set_cell("account_id", Cell::Id(account))
+                        .set_cell("quantity", Cell::Decimal(Decimal::ONE))
+                        .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE)))
+                        .set_commands("tax_ids", [taxed()]),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+        bill.call::<_, ()>(tx, "action_post", ()).await.unwrap();
+        bill
+    }
+
     async fn give_back(&self, tx: &mut Transaction, source: &Records, quantity: i64) -> Records {
         let back = document(tx, source, "action_return", "stock.picking").await;
         back.related(tx, "move_ids")
@@ -195,6 +244,31 @@ impl Buyer {
             )
             .await
             .unwrap();
+        credit.call::<_, ()>(tx, "action_post", ()).await.unwrap();
+    }
+
+    /// Credit these units of the products and leave out the other lines of the bill.
+    async fn credit_only(&self, tx: &mut Transaction, bill: &Records, units: &[(i64, i64)]) {
+        let credit = document(tx, bill, "action_reverse", "account.move").await;
+        let lines = credit.related(tx, "invoice_line_ids").await.unwrap();
+        for id in lines.ids() {
+            let line = lines.browse([id]).unwrap();
+            let product = line.cell(tx, "product_id").await.unwrap();
+            let change = match units.iter().find(|(item, _)| product == Cell::Id(*item)) {
+                Some((_, quantity)) => Command::Update(
+                    RecId::from_real(id).unwrap(),
+                    RawVals::new().set_cell("quantity", Cell::Decimal(whole(*quantity))),
+                ),
+                None => Command::Delete(RecId::from_real(id).unwrap()),
+            };
+            credit
+                .write(
+                    tx,
+                    RawVals::new().set_commands("invoice_line_ids", [change]),
+                )
+                .await
+                .unwrap();
+        }
         credit.call::<_, ()>(tx, "action_post", ()).await.unwrap();
     }
 
@@ -590,39 +664,14 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         .await
         .int()
         .unwrap();
-        let taxed = || Command::Set(vec![RecId::from_real(tax).unwrap()]);
         let (order, receipt) = b.order(&mut tx, 10).await;
         receipt
             .call::<_, ()>(&mut tx, "button_validate", ())
             .await
             .unwrap();
-        let bill = document(&mut tx, &order, "action_create_vendor_bill", "account.move").await;
-        bill.related(&mut tx, "invoice_line_ids")
-            .await
-            .unwrap()
-            .write(&mut tx, RawVals::new().set_commands("tax_ids", [taxed()]))
-            .await
-            .unwrap();
-        bill.write(
-            &mut tx,
-            RawVals::new().set_commands(
-                "invoice_line_ids",
-                [Command::Create(
-                    RawVals::new()
-                        .set_cell("name", text("Handling"))
-                        .set_cell("product_id", Cell::Id(service))
-                        .set_cell("account_id", Cell::Id(handling))
-                        .set_cell("quantity", Cell::Decimal(Decimal::ONE))
-                        .set_cell("price_unit", Cell::Decimal(whole(UNIT_PRICE)))
-                        .set_commands("tax_ids", [taxed()]),
-                )],
-            ),
-        )
-        .await
-        .unwrap();
-        bill.call::<_, ()>(&mut tx, "action_post", ())
-            .await
-            .unwrap();
+        let bill = b
+            .bill_with_service(&mut tx, &order, service, handling, tax)
+            .await;
         b.balances(
             &mut tx,
             [
@@ -638,51 +687,12 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
         assert!(hint.contains("landed cost"), "{hint}");
 
         // Four units go back, then the rest with the service.
-        for (units, services, stock, goods_tax, service_cost) in
-            [(4, 0, 600_000, 66_000, 111_000), (6, 1, 0, 0, 0)]
-        {
+        for (units, credited, stock, goods_tax, service_cost) in [
+            (4, vec![(b.f.item, 4)], 600_000, 66_000, 111_000),
+            (6, vec![(b.f.item, 6), (service, 1)], 0, 0, 0),
+        ] {
             b.give_back(&mut tx, &receipt, units).await;
-            let credit = document(&mut tx, &bill, "action_reverse", "account.move").await;
-            for line in credit
-                .related(&mut tx, "invoice_line_ids")
-                .await
-                .unwrap()
-                .ids()
-            {
-                let line = tx
-                    .env()
-                    .records("account.move.line")
-                    .unwrap()
-                    .browse([line])
-                    .unwrap();
-                let goods = line.cell(&mut tx, "product_id").await.unwrap() == Cell::Id(b.f.item);
-                let quantity = if goods { units } else { services };
-                if quantity == 0 {
-                    credit
-                        .write(
-                            &mut tx,
-                            RawVals::new().set_commands(
-                                "invoice_line_ids",
-                                [Command::Delete(
-                                    RecId::from_real(line.int().unwrap()).unwrap(),
-                                )],
-                            ),
-                        )
-                        .await
-                        .unwrap();
-                } else {
-                    line.write(
-                        &mut tx,
-                        RawVals::new().set_cell("quantity", Cell::Decimal(whole(quantity))),
-                    )
-                    .await
-                    .unwrap();
-                }
-            }
-            credit
-                .call::<_, ()>(&mut tx, "action_post", ())
-                .await
-                .unwrap();
+            b.credit_only(&mut tx, &bill, &credited).await;
             b.balances(
                 &mut tx,
                 [
@@ -690,6 +700,57 @@ fn a_credit_note_returns_non_deductible_tax_to_the_expense_of_the_bill() {
                     ("goods received", b.clearing, 0),
                     ("tax on the goods", b.expense, goods_tax),
                     ("handling with its tax", handling, service_cost),
+                ],
+            )
+            .await;
+        }
+
+        // Two stocked products with their own expense accounts, and a service on one of these.
+        let other = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Second component"))
+                .set_cell("type", text("consu"))
+                .set_cell("is_storable", Cell::Bool(true))
+                .set_cell("purchase_method", text("receive"))
+                .set_cell("property_account_expense_id", Cell::Id(handling)),
+        )
+        .await
+        .int()
+        .unwrap();
+        b.hand_over(&mut tx, b.operator).await;
+        let (order, receipt) = b.order_of(&mut tx, &[b.f.item, other], 10).await;
+        receipt
+            .call::<_, ()>(&mut tx, "button_validate", ())
+            .await
+            .unwrap();
+        let bill = b
+            .bill_with_service(&mut tx, &order, service, b.expense, tax)
+            .await;
+        b.balances(
+            &mut tx,
+            [
+                ("stock", b.stock, 2_000_000),
+                ("goods received", b.clearing, 0),
+                ("tax of the first product, service", b.expense, 221_000),
+                ("tax of the second product", handling, 110_000),
+            ],
+        )
+        .await;
+        b.give_back(&mut tx, &receipt, 4).await;
+        for (product, open, first, second) in [
+            (b.f.item, 400_000, 177_000, 110_000),
+            (other, 0, 177_000, 66_000),
+        ] {
+            b.credit_only(&mut tx, &bill, &[(product, 4)]).await;
+            b.balances(
+                &mut tx,
+                [
+                    ("stock", b.stock, 1_200_000),
+                    ("goods received", b.clearing, open),
+                    ("tax of the first product, service", b.expense, first),
+                    ("tax of the second product", handling, second),
                 ],
             )
             .await;
