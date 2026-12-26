@@ -12,12 +12,12 @@
         <button type="object" name="action_submit_settlement" string="Submit settlement" groups="account.group_account_user" invisible="mrp_settlement_state != 'draft'" />
         <button type="object" name="action_approve_settlement" string="Approve and post settlement" groups="account.group_account_manager" invisible="mrp_settlement_state != 'submitted'" confirm="Post all submitted settlement adjustments of this order to the book?" />
         <button type="object" name="action_withdraw_settlement" string="Withdraw settlement" groups="account.group_account_user" invisible="mrp_settlement_state != 'submitted'" />
-        <field name="mrp_settlement_state" invisible="1" groups="account.group_account_readonly" />
       </xpath>
       <xpath expr="//notebook" position="inside"><page string="Conversion costs" groups="account.group_account_user,account.group_account_readonly"><field name="mrp_charge_ids" readonly="1"/></page>
-        <page string="Cost settlement" groups="account.group_account_user,account.group_account_readonly" invisible="not mrp_settlement_ids"><field name="mrp_settlement_ids" readonly="1"><list>
-          <field name="date"/><field name="receipt_id"/><field name="product_id"/><field name="amount"/><field name="state"/>
-        </list></field></page></xpath>
+        <page string="Cost settlement" groups="account.group_account_user,account.group_account_readonly" invisible="not mrp_settlement_ids">
+          <field name="mrp_settlement_state" />
+          <field name="mrp_settlement_ids" readonly="1" context="{'list_view_ref': 'mrp_valuation.receipt_adjustment_list'}"/>
+        </page></xpath>
     </field>
   </record>
 </erp>

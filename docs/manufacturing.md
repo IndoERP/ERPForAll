@@ -18,7 +18,7 @@ While an order is open, each receipt takes the cost of its own units: the materi
 
 ### Wages, machine time and late bills
 
-First post the wages, overhead or vendor bill as a debit on the work in progress account. When production is finished, select **Add conversion charge** on the order and choose that debit. **Allocate to receipts** divides the charge over the finished goods. **Submit allocations** sends all of them for approval, and another Accounting Manager uses **Approve and post allocations**. Nothing is posted when one allocation cannot be. One debit can serve several orders until its amount is used.
+First post the wages, overhead or vendor bill as a debit on the work in progress account. When production is finished, select **Add conversion charge** on the order and choose that debit. **Allocate to receipts** divides the charge over the finished goods. **Submit allocations** sends all of them for approval, and another Accounting Manager uses **Approve and post allocations**. If one allocation cannot be posted, none of them is. One debit can serve several orders until its amount is used.
 
 If only a part of a charge is posted and the rest must change, withdraw the submitted allocations and reset the drafts. The posted part stays. Correct the date or the amount and allocate again: only the open part is divided, over the receipts that have none of it yet. A bill that arrives after the order was closed is charged in the same way, and the order stays closed.
 

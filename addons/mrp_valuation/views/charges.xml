@@ -24,10 +24,16 @@
       <sheet><group>
         <group><field name="name"/><field name="production_id"/><field name="workorder_id" domain="[('production_id', '=', production_id)]"/><field name="cost_element"/></group>
         <group><field name="book_id"/><field name="source_line_id"/><field name="date"/><field name="amount"/></group>
-      </group><group string="Receipt allocations"><field name="adjustment_ids" readonly="1"><list>
-        <field name="date"/><field name="receipt_id"/><field name="product_id"/><field name="amount"/><field name="state"/>
-      </list></field></group></sheet>
+      </group><group string="Receipt allocations"><field name="adjustment_ids" readonly="1" context="{'list_view_ref': 'mrp_valuation.receipt_adjustment_list'}"/></group></sheet>
     </form></field>
+  </record>
+  <record id="receipt_adjustment_list" model="ir.ui.view">
+    <field name="name">stock.cost.adjustment.list.receipt</field>
+    <field name="model">stock.cost.adjustment</field>
+    <field name="priority" eval="90"/>
+    <field name="arch" type="xml"><list>
+      <field name="date"/><field name="receipt_id"/><field name="product_id"/><field name="amount"/><field name="state" widget="badge"/>
+    </list></field>
   </record>
   <record id="adjustment_charge" model="ir.ui.view">
     <field name="name">stock.cost.adjustment.form.manufacturing</field><field name="model">stock.cost.adjustment</field>

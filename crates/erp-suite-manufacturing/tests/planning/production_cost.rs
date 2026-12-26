@@ -2,11 +2,13 @@
 //! What an order puts into stock and work in progress, and how its cost is settled.
 use super::*;
 use erp_addon_stock::{QuantChange, QuantKey, apply_quant_changes};
+use erp_sdk::prelude::Result;
 
 const MATERIAL_PRICE: i64 = 50_000;
 
 struct Plant {
     f: Config,
+    orm: erp_orm::Orm,
     wip: i64,
     warehouse: i64,
     preparer: i64,
@@ -40,6 +42,7 @@ async fn plant_from(days: i32) -> (erp_testkit::TestDb, Plant, Transaction) {
     let preparer = staff(&mut tx, company, accounting, "cost-preparer").await;
     let manager = staff(&mut tx, company, accounting, "cost-manager").await;
     let mut tx = operate(&db, &initial, tx, company).await;
+    let orm = policy_orm(&db, &initial).await;
     let wip = account(&mut tx, company, "INV1400", "asset_current").await;
     let warehouse = tx
         .query(
@@ -51,6 +54,7 @@ async fn plant_from(days: i32) -> (erp_testkit::TestDb, Plant, Transaction) {
         .get(0);
     let plant = Plant {
         f,
+        orm,
         wip,
         warehouse,
         preparer,
@@ -75,6 +79,20 @@ async fn timezone(tx: &mut Transaction, company: i64, zone: &str) -> Date {
 }
 
 impl Plant {
+    /// Save the work so far. A transfer cannot start after other stock work in one transaction.
+    async fn save(&self, tx: Transaction) -> Transaction {
+        let user = tx.env().uid();
+        let mut tx = tx;
+        tx.commit().await.unwrap();
+        self.orm
+            .begin_with(
+                UserId::new(user).unwrap(),
+                Context::new().with_company_id(self.f.company),
+            )
+            .await
+            .unwrap()
+    }
+
     async fn assign_wip(&self, tx: &mut Transaction, day: Date) {
         self.f
             .ledger(tx)
@@ -273,7 +291,7 @@ impl Plant {
         line: i64,
         amount: i64,
         day: Date,
-    ) -> erp_sdk::prelude::Result<Records> {
+    ) -> Result<Records> {
         let charges = tx
             .env()
             .records("mrp.cost.charge")
@@ -323,7 +341,7 @@ impl Order {
         material: i64,
         quantity: i64,
         original: Option<i64>,
-    ) -> erp_sdk::prelude::Result<i64> {
+    ) -> Result<i64> {
         let event = create(
             tx,
             "mrp.event",
@@ -602,6 +620,7 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
             returned.to_string().contains("before the valuation book"),
             "{returned}"
         );
+        let mut tx = p.save(tx).await;
         p.material(&mut tx, 4).await;
         split.consume(&mut tx, 4).await;
         split.produce(&mut tx, 4).await;
@@ -612,15 +631,22 @@ fn orders_open_at_the_start_of_the_book_receive_output_and_close() {
     });
 }
 
-async fn refusal(tx: &mut Transaction, records: &Records, step: &'static str) -> String {
-    tx.savepoint(async |tx| records.call::<_, Value>(tx, step, ()).await)
-        .await
-        .unwrap_err()
-        .to_string()
+async fn attempt(tx: &mut Transaction, records: &Records, name: &'static str) -> Result<()> {
+    tx.savepoint(async |tx| match name {
+        "action_allocate" | "action_mrp_settle" => {
+            records.call::<_, Value>(tx, name, ()).await.map(drop)
+        }
+        _ => records.call(tx, name, ()).await,
+    })
+    .await
+}
+
+async fn refusal(tx: &mut Transaction, records: &Records, name: &'static str) -> String {
+    attempt(tx, records, name).await.unwrap_err().to_string()
 }
 
 async fn step(tx: &mut Transaction, records: &Records, name: &'static str) {
-    records.call::<_, Value>(tx, name, ()).await.unwrap();
+    attempt(tx, records, name).await.unwrap();
 }
 
 #[test]
@@ -767,7 +793,7 @@ fn two_orders_share_a_debit_and_every_allocation_keeps_its_own_approval() {
             .unwrap();
         step(&mut tx, &charge, "action_allocate").await;
         let short = refusal(&mut tx, &other, "action_allocate").await;
-        assert!(short.contains("has 300000 left"), "{short}");
+        assert!(short.contains("has 300000.00 left"), "{short}");
         other
             .write(
                 &mut tx,
