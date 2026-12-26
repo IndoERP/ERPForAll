@@ -2,8 +2,8 @@
 //! What a warehouse with bins does to the receipt of a confirmed purchase order.
 
 use super::{
-    act, catalog, dec, installed, line_vals, lines_of, num, order, run, state, text, user, write,
-    xmlid,
+    act, catalog, dec, installed, line_vals, lines_of, num, order, purchase_policy_orm, run, state,
+    text, user, write, xmlid,
 };
 use erp_orm::{Command, SUPERUSER_ID};
 use erp_sdk::prelude::*;
@@ -307,6 +307,7 @@ fn a_new_expected_arrival_moves_the_open_receipt_and_counts_by_the_local_day() {
             .unwrap();
         tx.commit().await.unwrap();
         drop(tx);
+        let orm = purchase_policy_orm(&db, &orm, &[]).await;
         let mut tx = orm.begin(buyer).await.unwrap();
         let purchase = confirmed(&mut tx).await;
         for line in lines_of(&mut tx, &[company], &purchase).await {
