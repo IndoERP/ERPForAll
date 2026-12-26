@@ -249,3 +249,72 @@ fn support_owes_no_update_while_the_customer_has_to_answer() {
         assert_eq!(due(cell(&w, ticket, "next_update_at").await), Some(false));
     });
 }
+
+#[test]
+fn a_manager_takes_over_the_corrected_organization_of_a_reporter() {
+    common::run(|| async {
+        let w = world().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&w.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut tx, "base", "main_company").await;
+        let managers = xid(&mut tx, "helpdesk", "group_helpdesk_manager").await;
+        let (manager, _) = employee(&mut tx, "manager", &[company], managers).await;
+        let named = |name: &str| RawVals::new().set_cell("name", Cell::Str(name.into()));
+        let customer = create(&mut tx, "res.partner", named("Late customer")).await;
+        let contact = create(&mut tx, "res.partner", named("Late contact")).await;
+        let vals = named("Missing part")
+            .set_cell("team_id", Cell::Id(w.desk))
+            .set_cell("partner_id", Cell::Id(contact));
+        let ticket = create(&mut tx, "helpdesk.ticket", vals).await;
+        // Sales files the contact under their company afterwards.
+        browse(&tx, "res.partner", contact)
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("parent_id", Cell::Id(customer)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let organization = cell(&w, ticket, "organization_id").await;
+        assert_eq!(organization, Cell::Id(contact));
+
+        let mut tx = start(&w.orm, w.agent.0).await;
+        let refused = browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(&mut tx, "action_update_organization", ())
+            .await
+            .unwrap_err();
+        assert_eq!(refused.kind(), ErrorKind::Access, "{refused}");
+        drop(tx);
+        let mut tx = start(&w.orm, manager).await;
+        browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(&mut tx, "action_update_organization", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let organization = cell(&w, ticket, "organization_id").await;
+        assert_eq!(organization, Cell::Id(customer));
+
+        // The history names both organizations, and a second click has nothing left to do.
+        let mut tx = start(&w.orm, manager).await;
+        let logged: String = tx
+            .query(
+                "SELECT tracking::text FROM mail_message WHERE model='helpdesk.ticket' AND res_id=$1
+                 AND tracking IS NOT NULL ORDER BY id DESC LIMIT 1",
+                &[&ticket],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        for name in ["Late contact", "Late customer"] {
+            assert!(logged.contains(name), "{logged}");
+        }
+        let refused = browse(&tx, "helpdesk.ticket", ticket)
+            .call::<_, ()>(&mut tx, "action_update_organization", ())
+            .await
+            .unwrap_err();
+        assert!(refused.message().contains("already has"), "{refused}");
+    });
+}

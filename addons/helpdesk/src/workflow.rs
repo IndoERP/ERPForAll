@@ -739,6 +739,50 @@ impl Ticket {
         )
         .await
     }
+    /// The organization is fixed when the reporter is linked: a contact who moves must not open the
+    /// ticket to another customer's supervisors. A manager decides it for a corrected contact, and
+    /// the history records the change.
+    #[method]
+    #[rpc(effect=write)]
+    async fn action_update_organization(
+        this: &RecordSet<Ticket>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let ticket = this.as_records();
+        ticket_lock(tx, ticket).await?;
+        if !ticket.env().su()
+            && !tx
+                .has_group(ticket.env(), "helpdesk.group_helpdesk_manager")
+                .await?
+        {
+            return Err(Error::access(
+                "Only a Helpdesk manager can change the reporting organization.",
+            ));
+        }
+        let Cell::Id(reporter) = ticket.cell(tx, "partner_id").await? else {
+            return Err(Error::user("Link the reporter first."));
+        };
+        let company = one(&ticket.related(tx, "company_id").await?)?;
+        let organization = reporter_organization(tx, ticket.env(), reporter, company).await?;
+        if ticket.cell(tx, "organization_id").await? == Cell::Id(organization) {
+            return Err(Error::user(
+                "The ticket already has the organization of its reporter. To change it, first correct the company on the contact.",
+            ));
+        }
+        let linked = tx
+            .query(
+                "SELECT FROM helpdesk_followup WHERE ticket_id=$1 LIMIT 1",
+                &[&ticket.int()?],
+            )
+            .await?;
+        if !linked.is_empty() {
+            return Err(Error::user(
+                "This ticket has linked documents of its present organization. Open a new ticket for the other organization.",
+            ));
+        }
+        let vals = RawVals::new().set_cell("organization_id", Cell::Id(organization));
+        managed_write(tx, ticket, vals).await
+    }
     #[method]
     #[rpc(effect=write)]
     pub async fn action_resolve(this: &RecordSet<Ticket>, tx: &mut Transaction) -> Result<()> {

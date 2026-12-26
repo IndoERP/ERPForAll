@@ -260,6 +260,7 @@ pub struct Ticket {
         index = true,
         copy = false,
         readonly = true,
+        tracking = true,
         string = "Reporting organization"
     )]
     pub organization_id: Option<RecId>,
