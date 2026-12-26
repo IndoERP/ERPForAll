@@ -8,7 +8,7 @@ kind: "task"
 module: "stock"
 version: "next"
 lang: "id"
-source_hash: "81d0cd289b080158c4f95bf43b81105ac08d5acc2736f690a42f85664390a4d4"
+source_hash: "df5e90df483d37d9050b36cdb84dc3184527796db5e9da4db272cfad701d2d2b"
 models: []
 rpc: []
 spec_ids: []
@@ -27,7 +27,7 @@ Operasi gudang tingkat lanjut membutuhkan pelacakan batch dan nomor seri, pemant
    * **Company-wide lot tracking** (Traceability): Membuka **Products → Lots/Serial Numbers** serta pengisian lot/seri pada transfer.
    * **Packages**: Membuka **Products → Packages** dan **Configuration → Package Types** untuk pengelolaan palet dan karton.
    * **Multiple locations**: Membuka **Configuration → Locations**, **Storage Categories**, dan **Putaway Rules**.
-   * **Advanced routes**: Membuka **Configuration → Routes** dan **Rules** untuk alur penerimaan/pengiriman multi-tahap serta Make-to-Order (MTO).
+   * Aktifkan **Advanced routes** untuk membuka **Configuration → Routes** dan **Rules** bagi penerimaan dan pengiriman bertahap.
 3. Klik **Save** lalu muat ulang halaman agar menu konfigurasi baru tampil di bawah **Inventory → Products** dan **Inventory → More → Configuration**.
 
 ![Pengaturan Inventaris mengaktifkan Pelacakan Lot & Seri, Paket, Multi-Lokasi, Rute Lanjutan, dan kontrol Valuasi.](../../../assets/user-manual/inventory/inventory-settings.webp)
@@ -38,8 +38,8 @@ Operasi gudang tingkat lanjut membutuhkan pelacakan batch dan nomor seri, pemant
 1. **Aktifkan Pelacakan pada Produk**: Buka produk storable → tab **Inventory** → atur **Traceability** ke **By Lots** (berdasarkan batch) atau **By Unique Serial Number** (satu unit per seri). Untuk barang kedaluwarsa, aktifkan **Expiration Date** dan isi masa simpan (misalnya `365` hari).
 2. **Penerimaan dengan Lot & Kedaluwarsa**:
    * Buka dokumen penerimaan (**Inventory → Operations → Receipts**) lalu pindah ke tab **Detailed Operations**.
-   * Isi atau pilih **Lot/Serial Number** (misalnya `LOT-UM-QA-01`), periksa **Expiration Date** yang otomatis terhitung, masukkan **Quantity** diterima, lalu klik **Validate**.
-3. **Audit Daftar Lot**: Buka **Inventory → Products → Lots/Serial Numbers** untuk meninjau setiap lot/seri aktif, lokasi saat ini, jumlah on-hand, dan tanggal kedaluwarsa/peringatan. Pengiriman keluar otomatis mencadangkan stok mengikuti strategi FIFO/pengeluaran.
+   * Isi atau pilih **Lot/Serial Number** (misalnya `LOT-UM-QA-01`), periksa **Expiration Date** yang dihitung otomatis atau ganti dengan tanggal pada barang. Isi **Quantity** yang diterima lalu klik **Validate**.
+3. Buka **Inventory → Products → Lots/Serial Numbers** untuk memeriksa lot atau nomor seri aktif, lokasi, stok, tanggal kedaluwarsa dan tanggal peringatan. Pengiriman keluar mencadangkan stok terlacak secara otomatis dengan FIFO atau strategi pengeluaran lainnya. Sistem melewati lot kedaluwarsa dan menolak pengiriman yang memuatnya. Transfer internal, scrap dan retur ke pemasok tetap dapat memindahkannya. Koreksi **Expiration Date** ikut mengubah tanggal terbaik sebelum digunakan, pengeluaran dan peringatan.
 
 ![Daftar Lots/Serial Numbers menampilkan setiap batch terlacak beserta produk, stok on-hand, dan tanggal kedaluwarsanya.](../../../assets/user-manual/inventory/lots-serials.webp)
 
@@ -51,8 +51,9 @@ Operasi gudang tingkat lanjut membutuhkan pelacakan batch dan nomor seri, pemant
 Di bawah **Inventory → More → Configuration**:
 
 * **Locations**: Definisikan zona fisik (seperti Area Penerimaan, Gudang Dingin, Lorong A, Area Packing) sebagai sub-lokasi di bawah lokasi stok gudang utama.
-* **Storage Categories & Putaway Rules**: Batasi kapasitas berat atau paket per kategori penyimpanan serta arahkan otomatis barang masuk ke rak/lorong tujuan saat tiba.
-* **Routes & Rules**: Atur aturan pull dan push antar lokasi (misalnya *Buy*, *Replenish on Order (MTO)*, atau multi-tahap *Input → Quality → Stock* dan *Pick → Pack → Ship*).
+* Di **Storage Categories & Putaway Rules**, batasi berat maksimum atau kapasitas kemasan tiap kategori penyimpanan dan arahkan barang datang ke rak yang sesuai. Jika tidak ada satu rak yang dapat menampung semua barang, sistem tetap membuat rencana. Bagi barisnya ke beberapa rak di **Detailed Operations** sebelum validasi.
+* Di **Routes & Rules**, atur aturan tarik dan dorong antarlokasi seperti *Buy*, *Replenish on Order (MTO)*, *Input → Quality → Stock* atau *Pick → Pack → Ship*. Aturan dorong membuat transfer berikutnya ketika barang tiba di lokasi sumber. Rute dapat berlaku untuk produk, kategori produk beserta subkategori, jenis kemasan atau gudang. Rute tanpa penetapan berlaku untuk semua barang. Jika beberapa rute cocok, sistem mengutamakan yang paling spesifik dalam urutan tersebut. **Lead Time** menentukan berapa hari lagi transfer berikutnya jatuh tempo.
+  * Pesanan penjualan mengambil stok dari gudangnya. Tetapkan rute *Buy* atau rute dorong pada barang dagangan. Jika produk memiliki rute tarik seperti *Replenish on Order (MTO)*, konfirmasi pesanan ditolak dan pesan menampilkan produk serta rutenya.
 
 ![Routes mendefinisikan bagaimana produk bergerak antara pemasok, zona gudang, dan pelanggan.](../../../assets/user-manual/inventory/routes-config.webp)
 
@@ -67,6 +68,8 @@ Ketika ongkos kirim masuk, asuransi, atau bea masuk harus dikapitalisasi ke harg
 4. Pada tab **Additional Costs**, tambahkan baris biaya berisi **Product**, **Description**, **Account**, **Split Method** (*Equal*, *By Quantity*, *By Current Cost*, *By Weight*, atau *By Volume*), dan nominal **Cost** (misalnya `$100.00`).
 5. Klik **Compute** lalu buka tab **Valuation Adjustments** untuk memeriksa **Former Cost**, **Additional Landed Cost**, dan **New Cost** tiap produk (misalnya `$500.00 + $100.00 = $600.00`).
 6. Klik **Validate**. Landed Cost berubah menjadi **Posted** dan memperbarui valuasi persediaan.
+
+Jika Inventory Accounting aktif, biaya hanya dibagi di antara produk dengan pelacakan persediaan. **Validate** membuat satu permintaan biaya per baris penerimaan. Manajer akuntansi selain Anda harus menyetujui setiap permintaan. Status Landed Cost menjadi **Posted** setelah persetujuan terakhir. Jika ada yang ditolak, klik **Withdraw Cost Requests**. Selama belum ada permintaan yang diposting, Landed Cost kembali ke draf sehingga Anda bisa mengoreksinya. Jika sebagian sudah diposting, nilainya tetap. Klik **Submit Cost Requests** untuk meminta kembali persetujuan yang tersisa.
 
 ![Landed Cost berstatus Posted menampilkan rincian Former Cost, Additional Landed Cost, dan New Cost pada tab Valuation Adjustments.](../../../assets/user-manual/inventory/landed-cost-valuation.webp)
 
