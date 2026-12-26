@@ -98,7 +98,16 @@ struct VendorWork {
     mrp_vendor_short_reason: Option<Arc<str>>,
     #[field(
         selection,
+        selection = [
+            ("draft", "Draft"),
+            ("released", "Released"),
+            ("progress", "In progress"),
+            ("produced", "Produced"),
+            ("closed", "Closed"),
+            ("cancel", "Cancelled")
+        ],
         related = "production_id.state",
+        readonly = true,
         string = "Production order status"
     )]
     mrp_order_state: Option<Arc<str>>,
