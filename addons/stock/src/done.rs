@@ -102,9 +102,11 @@ pub const CANCELLED_PICKING_WRITABLE: [&str; 7] = [
     "batch_id",
 ];
 
-/// The transfers of `$1` with their state, move count and backorder policy, locked first.
+/// The transfers of `$1` with their state, move count and backorder policy, locked first. A return
+/// has no backorder ([`crate::backorder`]), so an operation type that always creates one asks.
 const READ_PICKINGS: &str = "SELECT p.id, p.state, p.move_count, \
-       t.create_backorder \
+       CASE WHEN p.return_id IS NOT NULL AND t.create_backorder = 'always' THEN 'ask' \
+         ELSE t.create_backorder END \
      FROM stock_picking p LEFT JOIN stock_picking_type t ON t.id = p.picking_type_id \
      WHERE p.id = ANY($1) ORDER BY p.id";
 

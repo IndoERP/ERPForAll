@@ -1317,3 +1317,143 @@ fn received_purchases_keep_what_happened_downstream() {
         db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn a_short_return_asks_and_closes_the_rest_whatever_the_backorder_setting() {
+    run(async {
+        let (db, orm) = installed(&["purchase_stock"]).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let catalog = catalog(&mut tx, company).await;
+        tx.env()
+            .records("product.product")
+            .unwrap()
+            .browse([catalog.bolt])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("is_storable", Cell::Bool(true)),
+            )
+            .await
+            .unwrap();
+        let admin_group = xmlid(&mut tx, "base", "group_system").await;
+        user(&mut tx, "short-return-admin", &[admin_group], &[company]).await;
+        let stock_group = xmlid(&mut tx, "stock", "group_stock_user").await;
+        let clerk = user(&mut tx, "short-return-clerk", &[stock_group], &[company]).await;
+        let receipt = receive(&mut tx, company, &catalog, "2", false).await;
+        tx.execute(
+            "UPDATE stock_picking_type SET create_backorder = 'always'",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(clerk).await.unwrap();
+        let original = picking(&tx, receipt);
+        let back = new_return(&mut tx, &original).await;
+        let transfer = picking(&tx, back);
+        transfer
+            .call::<(), ()>(&mut tx, "action_return_all", ())
+            .await
+            .unwrap();
+        transfer
+            .call::<(), ()>(&mut tx, "action_assign", ())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(clerk).await.unwrap();
+        let line: i64 = tx
+            .query(
+                "SELECT id FROM stock_move_line WHERE picking_id = $1",
+                &[&back],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.env()
+            .records("stock.move.line")
+            .unwrap()
+            .browse([line])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("quantity", Cell::Decimal(dec("1"))),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let mut tx = orm.begin(clerk).await.unwrap();
+        let transfer = picking(&tx, back);
+        let asked: Value = transfer
+            .call(&mut tx, "action_validate_transfer", ())
+            .await
+            .unwrap();
+        let Value::Map(asked) = asked else {
+            panic!("a short return opens the choice")
+        };
+        assert_eq!(asked["name"], Value::str("Remaining demand"));
+        let Value::List(views) = &asked["views"] else {
+            panic!("the choice has a view")
+        };
+        let Value::List(view) = &views[0] else {
+            panic!("the choice names its form")
+        };
+        let Value::Int(view) = view[0] else {
+            panic!("the form is a record")
+        };
+        let arch: String = tx
+            .query(
+                "SELECT arch_db::text FROM ir_ui_view WHERE id = $1",
+                &[&view],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let keep = arch
+            .split("<button")
+            .find(|button| button.contains("action_keep_backorder"))
+            .unwrap();
+        assert!(keep.contains("return_id"), "{keep}");
+        let _: Value = transfer
+            .call(&mut tx, "action_close_remainder", ())
+            .await
+            .unwrap();
+        assert_eq!(transfer.cell(&mut tx, "state").await.unwrap(), text("done"));
+        let done: Decimal = tx
+            .query(
+                "SELECT quantity_product_uom FROM stock_move WHERE picking_id = $1",
+                &[&back],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(done, dec("12"));
+        let follow_ups: i64 = tx
+            .query(
+                "SELECT count(*) FROM stock_picking WHERE backorder_id = $1",
+                &[&back],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        assert_eq!(follow_ups, 0);
+        // the rest goes back with a new return
+        let rest = new_return(&mut tx, &original).await;
+        picking(&tx, rest)
+            .call::<(), ()>(&mut tx, "action_return_all", ())
+            .await
+            .unwrap();
+        assert_eq!(demand(&mut tx, rest).await, dec("1"));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        db.cleanup().await.unwrap();
+    });
+}

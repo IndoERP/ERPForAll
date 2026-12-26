@@ -50,10 +50,13 @@
         <group string="This transfer is partially fulfilled">
           <field name="name" string="Transfer" readonly="1"/>
           <field name="move_ids" string="Operations" readonly="1"/>
+          <field name="return_id" invisible="1"/>
         </group>
         <footer>
-          <button type="object" name="action_keep_backorder" string="Create Backorder" class="btn-primary"/>
-          <button type="object" name="action_close_remainder" string="Close Remaining Demand"/>
+          <!-- a return has no backorder: the rest is closed, or returned with a new return later -->
+          <button type="object" name="action_keep_backorder" string="Create Backorder" class="btn-primary" invisible="return_id"/>
+          <button type="object" name="action_close_remainder" string="Close Remaining Demand" class="btn-primary" invisible="not return_id"/>
+          <button type="object" name="action_close_remainder" string="Close Remaining Demand" invisible="return_id"/>
           <button special="cancel" string="Cancel" data-hotkey="x"/>
         </footer>
       </form>

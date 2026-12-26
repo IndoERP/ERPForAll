@@ -45,7 +45,7 @@ The **Inventory** application gives warehouse operators real-time visibility int
 2. Click **Validate**.
 3. Depending on the operation type's **Create Backorder** setting:
    * **Ask**: Choose **Create Backorder** to generate a linked open transfer for the remaining `2` units, or **Close Remaining Demand** if no balance will arrive.
-   * **Always**: Automatically creates the backorder transfer without prompting.
+   * **Always**: Automatically creates the backorder transfer without prompting. A return has no backorder: it asks you to close the remaining demand, and you can return the rest later with a new return.
    * **Never**: Closes the transfer at the received count with no backorder.
 
 <a id="physical-inventory-and-scrap"></a>
