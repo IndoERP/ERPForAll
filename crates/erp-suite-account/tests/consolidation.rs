@@ -356,3 +356,102 @@ async fn differences_and_readers() {
     drop(orm);
     db.cleanup().await.unwrap();
 }
+
+#[test]
+fn reports_show_the_run_of_the_chosen_period_and_name_it() {
+    big_stack(runs_and_periods);
+}
+
+async fn runs_and_periods() {
+    let f = fixture().await;
+    let (main, other) = (f.main.company, f.other.company);
+    let both = [main, other];
+    let mut tx = erp_testkit::begin_audited_fixture(&f.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    for (books, amount, day) in [
+        (&f.main, "10000", d(2024, 6, 15)),
+        (&f.main, "900", d(2024, 11, 15)),
+        (&f.other, "100", d(2024, 11, 15)),
+        (&f.main, "7", d(2024, 12, 15)),
+        (&f.other, "8", d(2024, 12, 15)),
+    ] {
+        posted_entry(&mut tx, books, books.bank, books.income, None, amount, day).await;
+    }
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = f.orm.begin(f.controller).await.unwrap();
+    let env = active(&tx.env(), &both);
+    let all = group(&env, &mut tx, &both, "ALL").await;
+    let year_to_date = (d(2024, 1, 1), d(2024, 11, 30));
+    let run = executed(&env, &mut tx, all, "Year to date", year_to_date).await;
+    run.call::<(), ()>(&mut tx, "action_lock_run", ())
+        .await
+        .unwrap();
+    executed(&env, &mut tx, all, "Repeated", year_to_date).await;
+    let november = (d(2024, 11, 1), d(2024, 11, 30));
+    executed(&env, &mut tx, all, "November", november).await;
+    let december = (d(2024, 12, 1), d(2024, 12, 31));
+    for (company, code) in [(main, "MAIN"), (other, "OTHER")] {
+        let single = group(&env, &mut tx, &[company], code).await;
+        executed(&env, &mut tx, single, code, december).await;
+    }
+
+    let (pl, bs) = ("report_consolidated_pl", "report_consolidated_bs");
+    let locked = "Year to date - Group ALL - 2024-01-01 to 2024-11-30 - Locked";
+    for (name, companies, period, title, revenue) in [
+        (pl, &both[..], ("2024-01-01", "2024-11-30"), locked, "11000"),
+        (pl, &both[..], ("2024-01-01", "2024-12-31"), locked, "11000"),
+        (bs, &both[..], ("", "2024-12-31"), locked, ""),
+        (
+            pl,
+            &both[..],
+            ("2024-11-01", "2024-11-30"),
+            "November - Group ALL - 2024-11-01 to 2024-11-30 - Executed (Review)",
+            "1000",
+        ),
+        (
+            pl,
+            &both[..1],
+            ("2024-12-01", "2024-12-31"),
+            "MAIN - Group MAIN - 2024-12-01 to 2024-12-31 - Executed (Review)",
+            "7",
+        ),
+    ] {
+        let lines = report(&env, &mut tx, name, companies, period).await;
+        assert_eq!(lines[0]["name"], title);
+        if !revenue.is_empty() {
+            let line = lines
+                .iter()
+                .find(|line| line["name"].as_str().unwrap().starts_with("4100"))
+                .unwrap();
+            let shown = line["cells"][3]["value"].to_string();
+            let shown: Decimal = shown.trim_matches('"').parse().unwrap();
+            assert_eq!(shown, num(revenue), "{title}");
+        }
+    }
+    // The next year has no run, and the figures of the last one do not stand in for it.
+    for (name, period) in [
+        (pl, ("2025-01-01", "2025-01-31")),
+        (bs, ("", "2025-01-31")),
+        ("report_ic_reconciliation", ("", "2025-01-31")),
+    ] {
+        let lines = report(&env, &mut tx, name, &both, period).await;
+        assert!(lines.is_empty(), "{name}: {lines:?}");
+    }
+    let message = try_report(&env, &mut tx, pl, &both, ("2024-12-01", "2024-12-31"))
+        .await
+        .unwrap_err()
+        .message()
+        .to_owned();
+    assert!(
+        message.contains("Group MAIN, Group OTHER. Select the companies of one group"),
+        "{message}"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    let Fixture { db, orm, .. } = f;
+    drop(orm);
+    db.cleanup().await.unwrap();
+}

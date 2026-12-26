@@ -61,7 +61,7 @@ When your organization operates a holding company and one or more subsidiaries�
 <a id="review-consolidated-statements"></a>
 ## Reviewing Consolidated Reports and the IC Matrix
 
-Open **Accounting → More → Consolidation** to review group-level outputs:
+Open **Accounting → More → Consolidation** to review group-level outputs. The first line of each report names the run that it shows, with its group, period and status. Of several runs that fit the chosen period, the report takes the one that ends last, then the longest, and a locked run before one in review.
 
 * **Consolidated Balance Sheet**: Presents group financial position after FX translation, IC eliminations, and NCI allocation.
 * **Consolidated Profit & Loss**: Presents group revenues, expenses, and net profit attributable to parent and non-controlling interests.
@@ -72,7 +72,8 @@ Open **Accounting → More → Consolidation** to review group-level outputs:
 <a id="troubleshooting"></a>
 ## Troubleshooting Consolidation Reports
 
-* **Report Shows "No data for these filters"**: Check the **Period** filter at the top of **Consolidated Balance Sheet** or **IC Reconciliation Matrix**—if the default filter is set to **Today**, switch it to **This year** or the exact date range covered by your completed **Consolidation Run**.
+* **Report Shows "No data for these filters"**: No executed or locked run fits the filters. **Consolidated Profit & Loss** needs a run that lies completely inside the chosen **Period**. **Consolidated Balance Sheet** and **IC Reconciliation Matrix** need a run that ends in the chosen month, quarter or year; for a single date, a run that ends in the same calendar year up to that date. All companies of the group must be selected in the company filter.
+* **Several Groups Have a Run for the Period**: The report shows one group. Select the companies of that group in the company filter.
 * **Intercompany Imbalance in IC Matrix**: Open the **IC Reconciliation Matrix**, identify which two entities have an unmatched receivable/payable or revenue/expense pair, verify whether one subsidiary has an unposted draft invoice/bill, post it, and re-run consolidation. The matrix has every difference as soon as the run is executed; the tolerance is checked when you lock it.
 * **Unmapped Local Account**: If a subsidiary posts to a newly added local account, map that account to its target **Group FS Chart** line inside the Consolidation Group before re-running the period consolidation.
 * **A Subsidiary Has Several Equity Accounts**: Share capital is eliminated against the investment, retained earnings are not, and the account type *Equity* does not tell them apart. **Auto-Map Entity Accounts** leaves these accounts out and the run asks for them: on the **Entity Account Mappings** tab, map each one to **Share Capital** or to **Retained Earnings & Reserves**. Groups that were mapped with an earlier version may have all of them on **Share Capital**, which makes goodwill too low. **Check Before Locking** names the accounts that count as share capital, so correct the mapping there.
