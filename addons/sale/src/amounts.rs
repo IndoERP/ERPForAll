@@ -134,6 +134,7 @@ pub fn order_day(env: &Env, at: DateTime) -> Result<Date> {
 }
 
 /// What a line reads of its order.
+#[derive(Clone, Copy)]
 pub(crate) struct Head {
     pub(crate) company: i64,
     pub(crate) currency: i64,
@@ -549,105 +550,204 @@ pub(crate) async fn reprice(
     Ok(())
 }
 
-/// The amounts of `orders` that no price list gives, as (record, order, price): the lines without
-/// product, such as discounts and coupons, and the optional products not added yet. A price that
-/// the change `vals` gives is left out.
-pub(crate) async fn unlisted_prices(
-    tx: &mut Transaction,
-    lines: &Records,
-    orders: &BTreeSet<i64>,
-    vals: &RawVals,
-) -> Result<Vec<(Records, i64, Decimal)>> {
-    let kinds = lines.cells(tx, "display_type").await?;
-    let products = lines.cells(tx, "product_id").await?;
-    let advances = lines.cells(tx, "is_downpayment").await?;
-    let unlisted = lines
-        .ids()
-        .into_iter()
-        .zip(kinds.iter().zip(&products).zip(&advances))
-        .filter(|(_, ((kind, product), advance))| {
-            kind.is_null() && product.is_null() && **advance != Cell::Bool(true)
-        })
-        .map(|(id, _)| id);
-    let options = lines
-        .env()
-        .records("sale.order.option")?
-        .search(
-            tx,
-            &Domain::and([
-                Domain::condition(
-                    "order_id",
-                    Operator::In,
-                    orders.iter().copied().collect::<Vec<_>>(),
-                )?,
-                Domain::condition("is_present", Operator::Eq, false)?,
-            ]),
-        )
-        .await?;
-    let mut out = Vec::new();
-    for (field, records) in [
-        ("order_line", lines.browse(unlisted)?),
-        ("sale_order_option_ids", options),
-    ] {
-        let given: BTreeSet<RecId> = vals
-            .commands(field)
-            .into_iter()
-            .flatten()
-            .filter_map(|command| match command {
-                Command::Update(id, vals) if vals.contains("price_unit") => Some(*id),
-                _ => None,
-            })
-            .collect();
-        let records = records.browse_ids(
-            records
-                .rec_ids()
-                .iter()
-                .copied()
-                .filter(|id| !given.contains(id)),
-        );
-        let owners = records.cells(tx, "order_id").await?;
-        let prices = records.cells(tx, "price_unit").await?;
-        for (record, (owner, price)) in records.iter().zip(owners.iter().zip(&prices)) {
-            if let Some(order) = id_of(owner, "order_id")? {
-                out.push((record, order, number(price, "price_unit")?));
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// Converts [`unlisted_prices`] of the orders that left the currency in `from`, except where the
-/// same change removed the record or gave it a new price.
-pub(crate) async fn convert_unlisted(
+/// Prices and taxes of the quotations whose pricelist, currency, date or fiscal position is another
+/// one than in `former`, as the form shows them: prices from the list again, but prices set by hand
+/// stay in their currency, and the amounts no list gives move to the new one.
+pub(crate) async fn follow_heads(
     tx: &mut Transaction,
     env: &Env,
-    prices: Vec<(Records, i64, Decimal)>,
-    from: &BTreeMap<i64, i64>,
+    former: &BTreeMap<i64, Head>,
 ) -> Result<()> {
-    let heads = heads(tx, env, &from.keys().copied().collect()).await?;
-    let precision = price_increment(tx, env).await?;
-    for (record, order, price) in prices {
-        let (Some(head), Some(from)) = (heads.get(&order), from.get(&order)) else {
+    let ids: BTreeSet<i64> = former.keys().copied().collect();
+    let heads = heads(tx, env, &ids).await?;
+    let orders = env.records("sale.order")?.browse(ids.iter().copied())?;
+    let mut changed = BTreeSet::new();
+    for (order, (was, head)) in orders.iter().zip(former.values().zip(heads.values())) {
+        let priced = head.pricelist != was.pricelist
+            || head.currency != was.currency
+            || head.date_order != was.date_order;
+        let taxed = head.fiscal_position != was.fiscal_position;
+        if !(priced || taxed) || !is_quotation(tx, &order).await? {
             continue;
-        };
-        if record.exists(tx).await?.is_empty()
-            || number(&record.cell(tx, "price_unit").await?, "price_unit")? != price
+        }
+        changed.extend(order.ids());
+        let lines = order.related(tx, "order_line").await?;
+        if priced {
+            let manual = if head.currency == was.currency {
+                manual_prices(tx, &lines).await?
+            } else {
+                convert_unlisted(tx, &lines, was.currency, head).await?;
+                BTreeSet::new()
+            };
+            reprice(tx, env, &lines, &manual, true, false).await?;
+            reprice_options(tx, &order, Some(was), head).await?;
+        }
+        if taxed {
+            retax(tx, &lines, head).await?;
+        }
+        crate::bundle::update(tx, &lines).await?;
+    }
+    resync_orders(tx, env, &changed).await
+}
+
+/// Whether prices and taxes of `order` still follow its header; a new form has no state yet.
+async fn is_quotation(tx: &mut Transaction, order: &Records) -> Result<bool> {
+    Ok(match order.cell(tx, "state").await? {
+        Cell::Str(state) => matches!(state.as_ref(), "draft" | "sent"),
+        Cell::Null | Cell::Bool(false) => true,
+        _ => false,
+    })
+}
+
+/// Converts the prices of the lines without product, such as discounts and coupons, from the
+/// currency `from` to the one of `head`.
+async fn convert_unlisted(
+    tx: &mut Transaction,
+    lines: &Records,
+    from: i64,
+    head: &Head,
+) -> Result<()> {
+    let precision = price_increment(tx, lines.env()).await?;
+    for line in lines.iter() {
+        if !line.cell(tx, "display_type").await?.is_null()
+            || !line.cell(tx, "product_id").await?.is_null()
+            || line.cell(tx, "is_downpayment").await? == Cell::Bool(true)
         {
             continue;
         }
-        let price = head.unit_price(tx, env, price, *from).await?;
+        let price = number(&line.cell(tx, "price_unit").await?, "price_unit")?;
+        let price = head.unit_price(tx, lines.env(), price, from).await?;
         let price = Cell::Decimal(precision.quantize(price, CURRENCY_ROUNDING_MODE)?);
-        let mut vals = RawVals::new().set_cell("price_unit", price.clone());
-        if record.spec().name == "sale.order.line" {
-            vals.insert("technical_price_unit".into(), price);
-        }
-        record.write_base(tx, vals).await?;
+        line.write_base(
+            tx,
+            RawVals::new()
+                .set_cell("price_unit", price.clone())
+                .set_cell("technical_price_unit", price),
+        )
+        .await?;
     }
     Ok(())
 }
 
+/// Prices the optional products of `order` that are not added yet. They do not record whether a
+/// person set their price, so one that is not the price of the former header `was` counts as set by
+/// hand: it stays, or moves to a new currency. Without `was` all of them take the list price.
+pub(crate) async fn reprice_options(
+    tx: &mut Transaction,
+    order: &Records,
+    was: Option<&Head>,
+    head: &Head,
+) -> Result<()> {
+    let env = order.env().clone();
+    let options = env
+        .records("sale.order.option")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition("order_id", Operator::In, order.ids())?,
+                Domain::condition("is_present", Operator::Eq, false)?,
+            ]),
+        )
+        .await?;
+    for option in options.iter() {
+        let price = number(&option.cell(tx, "price_unit").await?, "price_unit")?;
+        let quantity = number(&option.cell(tx, "quantity").await?, "quantity")?;
+        let product = id_of(&option.cell(tx, "product_id").await?, "product_id")?;
+        let unit = id_of(&option.cell(tx, "uom_id").await?, "uom_id")?;
+        let listed = match (product.zip(unit), was) {
+            (None, _) => None,
+            (Some(sold), None) => Some(sold),
+            (Some((product, unit)), Some(was)) => {
+                let list = price_of(tx, &env, was, product, quantity, unit).await?;
+                // the option rounded it to its currency
+                let currency = rec(was.currency)?;
+                let table = RoundingTable::load(&env, tx, &[currency]).await?;
+                let increment = table.get(currency)?.increment();
+                (increment.quantize(list, CURRENCY_ROUNDING_MODE)?
+                    == increment.quantize(price, CURRENCY_ROUNDING_MODE)?)
+                .then_some((product, unit))
+            }
+        };
+        let price = match (listed, was) {
+            (Some((product, unit)), _) => price_of(tx, &env, head, product, quantity, unit).await?,
+            (None, Some(was)) if was.currency != head.currency => {
+                let price = head.unit_price(tx, &env, price, was.currency).await?;
+                price_increment(tx, &env)
+                    .await?
+                    .quantize(price, CURRENCY_ROUNDING_MODE)?
+            }
+            _ => continue,
+        };
+        option
+            .write_base(
+                tx,
+                RawVals::new().set_cell("price_unit", Cell::Decimal(price)),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+/// Takes the taxes of stored or edited `lines` again for a new fiscal position, as new lines do. A
+/// line without product takes those of the products that were taxed like it, such as a discount on
+/// them, else the company's default; one without taxes stays without. The taxes of a picked package
+/// come from its components.
+async fn retax(tx: &mut Transaction, lines: &Records, head: &Head) -> Result<()> {
+    let env = lines.env().clone();
+    let mut moved: BTreeMap<BTreeSet<i64>, Vec<RecId>> = BTreeMap::new();
+    let mut unlisted = Vec::new();
+    for line in lines.iter() {
+        if matches!(line.cell(tx, "display_type").await?, Cell::Str(_))
+            || line.cell(tx, "is_downpayment").await? == Cell::Bool(true)
+            || line.cell(tx, "bundle_component_taxes").await? == Cell::Bool(true)
+            || number(&line.cell(tx, "qty_invoiced").await?, "qty_invoiced")? > Decimal::ZERO
+        {
+            continue;
+        }
+        let current: BTreeSet<i64> = ids_of(&line.cell(tx, "tax_ids").await?)
+            .into_iter()
+            .collect();
+        match id_of(&line.cell(tx, "product_id").await?, "product_id")? {
+            Some(product) => {
+                let taxes = taxes_of(tx, &env, head, Some(product)).await?;
+                set_taxes(tx, &line, &taxes).await?;
+                moved.entry(current).or_insert(taxes);
+            }
+            None if current.is_empty() => {}
+            None => unlisted.push((line, current)),
+        }
+    }
+    if unlisted.is_empty() {
+        return Ok(());
+    }
+    let unmapped = Head {
+        fiscal_position: None,
+        ..*head
+    };
+    // a company without a default tax proposes none, which says nothing about a tax chosen by hand
+    let default = if taxes_of(tx, &env, &unmapped, None).await?.is_empty() {
+        None
+    } else {
+        Some(taxes_of(tx, &env, head, None).await?)
+    };
+    for (line, current) in unlisted {
+        if let Some(taxes) = moved.get(&current).or(default.as_ref()) {
+            set_taxes(tx, &line, taxes).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn set_taxes(tx: &mut Transaction, line: &Records, taxes: &[RecId]) -> Result<()> {
+    line.write_base(
+        tx,
+        RawVals::new().set_commands("tax_ids", [Command::Set(taxes.to_vec())]),
+    )
+    .await
+}
+
 /// Shows the stored price of a line without product in the currency chosen on the form, as
-/// [`convert_unlisted`] saves it. A price typed on the form stays.
+/// [`follow_heads`] saves it. A price typed on the form stays.
 async fn preview_unlisted(tx: &mut Transaction, line: &Records, head: &Head) -> Result<()> {
     let stored = line.origin();
     if stored.is_empty() {
@@ -1237,8 +1337,8 @@ pub(crate) async fn onchange_order_totals(
     Ok(OnchangeResult::none())
 }
 
-/// Live `onchange` when pricelist, currency, fiscal position or order date changes on a draft
-/// quotation: remaps line taxes, reprices untouched lines, and refreshes order totals.
+/// Live `onchange` when pricelist, currency or order date changes on a quotation: prices the lines
+/// as [`follow_heads`] saves them, and refreshes the order totals.
 pub(crate) async fn onchange_order_pricing(
     tx: &mut Transaction,
     order: &Records,
@@ -1246,45 +1346,96 @@ pub(crate) async fn onchange_order_pricing(
     let Some(head) = head_for_onchange(tx, order.env(), order).await? else {
         return Ok(OnchangeResult::none());
     };
-    let editable = match order.cell(tx, "state").await? {
-        Cell::Str(state) => matches!(state.as_ref(), "draft" | "sent"),
-        Cell::Null | Cell::Bool(false) => true,
-        _ => false,
-    };
-    if editable {
-        let lines = order.related(tx, "order_line").await?;
-        for line in lines.iter() {
-            if matches!(line.cell(tx, "display_type").await?, Cell::Str(_)) {
-                continue;
-            }
-            let invoiced =
-                number(&line.cell(tx, "qty_invoiced").await?, "qty_invoiced")? > Decimal::ZERO;
-            let downpayment = matches!(line.cell(tx, "is_downpayment").await?, Cell::Bool(true));
-            if invoiced || downpayment {
+    if is_quotation(tx, order).await? {
+        let saved = order.origin();
+        let converted = !saved.is_empty()
+            && id_of(&saved.cell(tx, "currency_id").await?, "currency_id")? != Some(head.currency);
+        for line in order.related(tx, "order_line").await?.iter() {
+            if matches!(line.cell(tx, "display_type").await?, Cell::Str(_))
+                || number(&line.cell(tx, "qty_invoiced").await?, "qty_invoiced")? > Decimal::ZERO
+                || line.cell(tx, "is_downpayment").await? == Cell::Bool(true)
+            {
                 continue;
             }
             let Some(product) = id_of(&line.cell(tx, "product_id").await?, "product_id")? else {
                 preview_unlisted(tx, &line, &head).await?;
                 continue;
             };
-            let mut update = RawVals::new();
-            let taxes = taxes_of(tx, order.env(), &head, Some(product)).await?;
-            update.insert_commands("tax_ids".into(), vec![Command::Set(taxes)]);
-            let price_unit = number(&line.cell(tx, "price_unit").await?, "price_unit")?;
-            let technical = number(
-                &line.cell(tx, "technical_price_unit").await?,
-                "technical_price_unit",
-            )?;
-            if price_unit == technical
-                && let Some(unit) =
-                    id_of(&line.cell(tx, "product_uom_id").await?, "product_uom_id")?
-            {
-                let quantity = number(&line.cell(tx, "product_uom_qty").await?, "product_uom_qty")?;
-                let price = price_of(tx, order.env(), &head, product, quantity, unit).await?;
-                update.insert("price_unit".into(), Cell::Decimal(price));
-                update.insert("technical_price_unit".into(), Cell::Decimal(price));
+            let Some(unit) = id_of(&line.cell(tx, "product_uom_id").await?, "product_uom_id")?
+            else {
+                continue;
+            };
+            let shown = prices(tx, &line).await?;
+            let by_hand = saved_by_hand(tx, &line, shown).await?;
+            let price = match by_hand {
+                Some(saved) if !converted => saved,
+                None if shown.0 != shown.1 => continue,
+                _ => {
+                    let quantity =
+                        number(&line.cell(tx, "product_uom_qty").await?, "product_uom_qty")?;
+                    let price = price_of(tx, order.env(), &head, product, quantity, unit).await?;
+                    (price, price)
+                }
+            };
+            line.write_base(
+                tx,
+                RawVals::new()
+                    .set_cell("price_unit", Cell::Decimal(price.0))
+                    .set_cell("technical_price_unit", Cell::Decimal(price.1)),
+            )
+            .await?;
+            crate::bundle::preview(tx, &line, &head, false).await?;
+        }
+    }
+    onchange_order_totals(tx, order).await
+}
+
+/// Unit price and technical price of a line.
+async fn prices(tx: &mut Transaction, line: &Records) -> Result<(Decimal, Decimal)> {
+    Ok((
+        number(&line.cell(tx, "price_unit").await?, "price_unit")?,
+        number(
+            &line.cell(tx, "technical_price_unit").await?,
+            "technical_price_unit",
+        )?,
+    ))
+}
+
+/// The prices the edited `line` is stored with, when its unit price was set by hand before and the
+/// form, which shows the prices `shown`, gives neither a new price nor a new product.
+async fn saved_by_hand(
+    tx: &mut Transaction,
+    line: &Records,
+    shown: (Decimal, Decimal),
+) -> Result<Option<(Decimal, Decimal)>> {
+    let stored = line.origin();
+    if stored.is_empty() {
+        return Ok(None);
+    }
+    let saved = prices(tx, &stored).await?;
+    // equal prices on the form are an earlier preview
+    let untouched = shown.0 == saved.0 || shown.0 == shown.1;
+    let same_product = id_of(&stored.cell(tx, "product_id").await?, "product_id")?
+        == id_of(&line.cell(tx, "product_id").await?, "product_id")?;
+    Ok((saved.0 != saved.1 && untouched && same_product).then_some(saved))
+}
+
+/// Live `onchange` when the fiscal position of a quotation changes: takes the taxes of the lines
+/// again as [`follow_heads`] saves them, and refreshes the order totals.
+pub(crate) async fn onchange_order_taxes(
+    tx: &mut Transaction,
+    order: &Records,
+) -> Result<OnchangeResult> {
+    let Some(head) = head_for_onchange(tx, order.env(), order).await? else {
+        return Ok(OnchangeResult::none());
+    };
+    if is_quotation(tx, order).await? {
+        let lines = order.related(tx, "order_line").await?;
+        retax(tx, &lines, &head).await?;
+        for line in lines.iter() {
+            if line.cell(tx, "bundle_component_taxes").await? == Cell::Bool(true) {
+                crate::bundle::preview(tx, &line, &head, false).await?;
             }
-            line.write_base(tx, update).await?;
         }
     }
     onchange_order_totals(tx, order).await

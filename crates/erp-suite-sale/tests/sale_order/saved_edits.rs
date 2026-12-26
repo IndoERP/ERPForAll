@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Changes of a saved quotation keep what its form shows.
+//! Changes of a saved quotation keep what its form shows: an edited line, a new fiscal position,
+//! customer, date or pricelist, a copy, and the optional products.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use erp_fields::Decimal;
 use erp_sdk::ValueMap;
-use erp_sdk::web::Spec;
+use erp_sdk::web::{Spec, SpecItem};
 
-use super::prices::{add_line, company_country, dec, product, tax};
+use super::prices::{add_line, company_country, dec, foreign_pricelist, product, tax};
 use super::*;
 
 /// The fields a line form holds that its onchanges read or set.
@@ -73,6 +74,46 @@ async fn totals(tx: &mut Transaction, order: &Records) -> [Decimal; 3] {
 
 fn sums(values: [&str; 3]) -> [Decimal; 3] {
     values.map(|value| dec(value).normalize())
+}
+
+/// The totals the form of `order` shows after the user chose `value` for the header `field`.
+async fn shown(
+    tx: &mut Transaction,
+    order: &Records,
+    field: &'static str,
+    value: Value,
+) -> [Decimal; 3] {
+    let names = ["amount_untaxed", "amount_tax", "amount_total"];
+    // totals the form cannot have, so that the answer always carries them
+    let mut values: ValueMap = names
+        .into_iter()
+        .map(|name| (name.to_owned(), Value::Int(-1)))
+        .collect();
+    values.insert(field.into(), value);
+    let line = Spec::new()
+        .field("price_unit")
+        .field("technical_price_unit")
+        .field("tax_ids");
+    let spec = names.into_iter().fold(
+        Spec::new()
+            .field(field)
+            .field("fiscal_position_id")
+            .field("currency_id")
+            .with("order_line", SpecItem::fields(line)),
+        Spec::field,
+    );
+    let answer = order
+        .onchange(tx, values, vec![field.into()], spec)
+        .await
+        .unwrap();
+    let answer = erp_fields::convert::value_to_json(&answer).unwrap();
+    names.map(|name| {
+        let value = &answer["value"][name];
+        let text = value
+            .as_str()
+            .map_or_else(|| value.to_string(), str::to_owned);
+        dec(&text).normalize()
+    })
 }
 
 /// The taxes an onchange answers as the command that sets them; the answer links every tax.
@@ -300,5 +341,247 @@ fn an_edited_line_is_saved_as_its_form_shows_it() {
             ErrorKind::Validation,
             "is computed from the order and its lines and cannot be written.",
         );
+    });
+}
+
+#[test]
+fn a_new_fiscal_position_changes_the_taxes_of_saved_lines() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let world = world(tx).await;
+        company_country(tx, world.company).await;
+        let vat = tax(tx, world.company, "VAT 11%", "11").await;
+        let bonded = tax(tx, world.company, "VAT 0% in bonded zones", "0").await;
+        let companies = tx.env().records("res.company").unwrap();
+        companies
+            .browse([world.company])
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new().set_cell("account_sale_tax_id", Cell::Id(vat)),
+            )
+            .await
+            .unwrap();
+        let zone = create(
+            tx,
+            "account.fiscal.position",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Bonded zone".into()))
+                .set_cell("company_id", Cell::Id(world.company)),
+        )
+        .await
+        .ids()[0];
+        let env = tx.env().with_company(world.company).unwrap();
+        env.records("account.tax")
+            .unwrap()
+            .browse([bonded])
+            .unwrap()
+            .write(
+                tx,
+                RawVals::new()
+                    .set_commands("fiscal_position_ids", [Command::set([id(zone)])])
+                    .set_commands("original_tax_ids", [Command::set([id(vat)])]),
+            )
+            .await
+            .unwrap();
+        let press = product(tx, "Press", "1000", &[vat]).await;
+        let unit = xmlid(tx, "uom", "product_uom_unit").await;
+        // a charge or discount without product; without `taxes` it takes the company's default
+        let charge = |name: &str, price: &str, taxes: Option<Vec<i64>>| {
+            let vals = RawVals::new()
+                .set_cell("name", Cell::Str(name.into()))
+                .set_cell("product_uom_id", Cell::Id(unit))
+                .set_cell("price_unit", cell(price));
+            match taxes {
+                None => vals,
+                Some(taxes) => {
+                    vals.set_commands("tax_ids", [Command::set(taxes.into_iter().map(id))])
+                }
+            }
+        };
+        let quotation = new_order(tx, &world).await;
+        let goods = add_line(tx, &quotation, of(press)).await;
+        let discount = add_line(tx, &quotation, charge("Discount", "-100", Some(vec![vat]))).await;
+        let install = add_line(tx, &quotation, charge("Installation", "500", None)).await;
+        let stamp = add_line(tx, &quotation, charge("Stamp duty", "10", Some(vec![]))).await;
+        let taxed = sums(["1410", "154", "1564"]);
+        let free = sums(["1410", "0", "1410"]);
+        assert_eq!(totals(tx, &quotation).await, taxed);
+
+        let at = |position: Cell| RawVals::new().set_cell("fiscal_position_id", position);
+        // chosen on the form
+        let seen = shown(tx, &quotation, "fiscal_position_id", Value::Int(zone)).await;
+        assert_eq!(seen, free);
+        write(tx, &quotation, at(Cell::Id(zone))).await.unwrap();
+        assert_eq!(totals(tx, &quotation).await, free);
+        for line in [&goods, &discount, &install] {
+            assert_eq!(taxes(tx, line).await, vec![bonded]);
+        }
+        assert!(taxes(tx, &stamp).await.is_empty());
+        let seen = shown(tx, &quotation, "fiscal_position_id", Value::False).await;
+        assert_eq!(seen, taxed);
+        write(tx, &quotation, at(Cell::Null)).await.unwrap();
+        assert_eq!(totals(tx, &quotation).await, taxed);
+        assert!(taxes(tx, &stamp).await.is_empty());
+
+        // taxes given with the change stay
+        let given = Command::update(
+            goods.rec_ids()[0],
+            RawVals::new().set_commands("tax_ids", [Command::set([id(vat)])]),
+        );
+        write(
+            tx,
+            &quotation,
+            at(Cell::Id(zone)).set_commands("order_line", [given]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(taxes(tx, &goods).await, vec![vat]);
+        assert_eq!(totals(tx, &quotation).await, sums(["1410", "110", "1520"]));
+        write(tx, &quotation, at(Cell::Null)).await.unwrap();
+
+        // found from a corrected customer
+        let importer = partner(
+            tx,
+            RawVals::new()
+                .set_cell("name", Cell::Str("Importer".into()))
+                .set_cell("property_account_position_id", Cell::Id(zone)),
+        )
+        .await;
+        let seen = shown(tx, &quotation, "partner_id", Value::Int(importer)).await;
+        assert_eq!(seen, free);
+        let customer = |partner: i64| RawVals::new().set_cell("partner_id", Cell::Id(partner));
+        write(tx, &quotation, customer(importer)).await.unwrap();
+        assert_eq!(
+            many2one(tx, &quotation, "fiscal_position_id").await,
+            Some(zone)
+        );
+        assert_eq!(totals(tx, &quotation).await, free);
+        write(tx, &quotation, customer(world.customer))
+            .await
+            .unwrap();
+        assert_eq!(totals(tx, &quotation).await, taxed);
+
+        // a confirmed order keeps its taxes when only the delivery address changes
+        act(tx, &quotation, "action_confirm").await.unwrap();
+        let depot = partner(
+            tx,
+            RawVals::new()
+                .set_cell("name", Cell::Str("Depot".into()))
+                .set_cell("parent_id", Cell::Id(world.customer))
+                .set_cell("type", Cell::Str("delivery".into()))
+                .set_cell("property_account_position_id", Cell::Id(zone)),
+        )
+        .await;
+        write(
+            tx,
+            &quotation,
+            RawVals::new().set_cell("partner_shipping_id", Cell::Id(depot)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(totals(tx, &quotation).await, taxed);
+    });
+}
+
+#[test]
+fn prices_and_options_of_a_saved_quotation_follow_its_date_and_pricelist() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let world = world(tx).await;
+        let (home, _, abroad) = foreign_pricelist(tx, &world).await;
+        let chair = product(tx, "Chair", "100", &[]).await;
+        let local = pricelist(tx, "Local", home).await;
+        let sale = RawVals::new().set_cell(
+            "date_start",
+            Cell::DateTime(DateTime::parse_odoo("2027-06-01 00:00:00").unwrap()),
+        );
+        let sale = listed(tx, local, chair, "80", sale).await;
+        let quotation = order(
+            tx,
+            &world,
+            RawVals::new().set_cell("pricelist_id", Cell::Id(local)),
+        )
+        .await;
+        let own = of(chair).set_cell("order_id", Cell::Id(quotation.ids()[0]));
+        let typed = RawVals::new().set_cell("price_unit", cell("95"));
+        let goods = add_line(tx, &quotation, of(chair)).await;
+        let agreed = add_line(tx, &quotation, of(chair)).await;
+        write(tx, &agreed, typed).await.unwrap();
+        let option = create(tx, "sale.order.option", own.clone()).await;
+        let special = create(
+            tx,
+            "sale.order.option",
+            own.set_cell("price_unit", cell("30")),
+        )
+        .await;
+        let found = async |tx: &mut Transaction| {
+            let mut found = Vec::new();
+            for record in [&goods, &agreed, &option, &special] {
+                found.push(price(tx, record).await);
+            }
+            found
+        };
+        let prices = |values: [&str; 4]| values.map(dec).to_vec();
+        assert_eq!(found(tx).await, prices(["100", "95", "100", "30"]));
+
+        // the order date moves into the period of a dated price
+        let june = DateTime::parse_odoo("2027-06-15 05:00:00").unwrap();
+        let seen = shown(tx, &quotation, "date_order", Value::DateTime(june)).await;
+        assert_eq!(seen, sums(["175", "0", "175"]));
+        write(
+            tx,
+            &quotation,
+            RawVals::new().set_cell("date_order", Cell::DateTime(june)),
+        )
+        .await
+        .unwrap();
+        assert_eq!(found(tx).await, prices(["80", "95", "80", "30"]));
+        assert_eq!(totals(tx, &quotation).await, seen);
+
+        // another currency prices every product again; typed options are converted
+        let to = |pricelist: i64| RawVals::new().set_cell("pricelist_id", Cell::Id(pricelist));
+        let seen = shown(tx, &quotation, "pricelist_id", Value::Int(abroad)).await;
+        assert_eq!(seen, sums(["180", "0", "180"]));
+        write(tx, &quotation, to(abroad)).await.unwrap();
+        assert_eq!(found(tx).await, prices(["90", "90", "90", "27"]));
+        assert_eq!(totals(tx, &quotation).await, seen);
+        write(tx, &quotation, to(local)).await.unwrap();
+        assert_eq!(found(tx).await, prices(["80", "80", "80", "30"]));
+
+        // Update Prices, then Add Options
+        write(
+            tx,
+            &sale,
+            RawVals::new().set_cell("fixed_price", cell("70")),
+        )
+        .await
+        .unwrap();
+        act(tx, &quotation, "action_update_prices").await.unwrap();
+        assert_eq!(found(tx).await, prices(["70", "70", "70", "70"]));
+        write(
+            tx,
+            &special,
+            RawVals::new().set_cell("price_unit", cell("60")),
+        )
+        .await
+        .unwrap();
+        let _: Value = quotation
+            .call(tx, "action_add_optional_products", ())
+            .await
+            .unwrap();
+        let lines = quotation.related(tx, "order_line").await.unwrap();
+        let mut added = Vec::new();
+        for line in lines.iter().skip(2) {
+            write(tx, &line, quantity("2")).await.unwrap();
+            added.push(price(tx, &line).await);
+        }
+        // the special price stays one when the quantity changes
+        assert_eq!(added, [dec("70"), dec("60")]);
+        assert_eq!(totals(tx, &quotation).await, sums(["400", "0", "400"]));
     });
 }
