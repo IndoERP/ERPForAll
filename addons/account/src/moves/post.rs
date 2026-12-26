@@ -574,6 +574,17 @@ async fn post_authorized(
                 .collect();
             let ready: bool = moves.call(tx, "_review_posting", (posting_dates,)).await?;
             if !ready {
+                let generated = tx.scoped_ids::<GeneratedEntry>();
+                if let Some(entry) = headers.iter().find(|h| generated.binary_search(&h.id).is_ok()) {
+                    // its draft goes with the refused step, so nobody could submit it
+                    let named = entry.reference.as_deref().unwrap_or("this step");
+                    return Err(Error::user(format!(
+                        "The approval workflow for journal entries covers the entry that is generated for \
+                         {named:?}. Ask an administrator to leave out journal {} in the conditions of the \
+                         workflow, then try again.",
+                        entry.journal_code
+                    )));
+                }
                 if !allow_pending || pairs.len() != 1 {
                     return Err(Error::user(
                         "This entry requires approval. Submit it separately from its draft before posting.",

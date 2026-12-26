@@ -114,6 +114,6 @@ Inventory adjustments require an Accounting Manager other than the preparer. A l
 <a id="troubleshooting"></a>
 ## If a review cannot proceed
 
-Check the active company, the business integration, reviewer membership, access to the source and the remaining steps. Each required signature needs a distinct eligible person. If a policy overlaps another route, narrow its selector or replace it after finishing pending work. Check the source before retrying a payment or posting. A blocked automatic posting leaves its parent operation incomplete.
+Check the active company, the business integration, reviewer membership, access to the source and the remaining steps. Each required signature needs a distinct eligible person. If a policy overlaps another route, narrow its selector or replace it after finishing pending work. Check the source before retrying a payment or posting. A blocked automatic posting leaves its parent operation incomplete. For example, a bill with a service period posts its deferral entry at the same time: add a condition to a workflow for journal entries that leaves out the company's automatic entry journal.
 
 See [employee expenses](https://github.com/IndoERP/ERPForAll/blob/main/docs/expenses.md) and the [integration checklist](https://github.com/IndoERP/ERPForAll/blob/main/docs/approval-integrations.md).
