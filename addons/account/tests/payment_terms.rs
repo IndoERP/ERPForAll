@@ -13,6 +13,8 @@ use erp_testkit::Harness;
 
 #[path = "support/onchange.rs"]
 mod onchange;
+#[path = "support/posting_groups.rs"]
+mod posting_groups;
 
 async fn harness() -> Harness {
     Harness::builder([
@@ -640,6 +642,88 @@ async fn another_partner_brings_its_terms_or_none() {
         )
         .await;
         assert_eq!(shown, expected);
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
+/// The date of a posted receivable or payable item may still move. The invoice then shows the last
+/// date of its items, which the lists, the print and the reminders read.
+#[tokio::test]
+async fn a_moved_item_date_reaches_the_posted_invoice() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    posting_groups::seed(&mut tx, false).await;
+    let b = books(&mut tx, "Extension").await;
+    let halves = term(
+        &mut tx,
+        "Half now, half in 30 days",
+        vec![
+            line_vals("percent", "50", 0),
+            line_vals("percent", "50", 30),
+        ],
+    )
+    .await
+    .unwrap()
+    .ids()[0];
+    let created = moves(&tx, b.company)
+        .create(
+            &mut tx,
+            vec![
+                invoice("out_invoice", b.partner, "100"),
+                invoice("out_invoice", b.partner, "100")
+                    .set_cell("invoice_payment_term_id", Cell::Id(halves)),
+            ],
+        )
+        .await
+        .unwrap();
+    created
+        .call::<(), ()>(&mut tx, "action_post", ())
+        .await
+        .unwrap();
+    let [plain, halved] = created.ids()[..] else {
+        panic!("two invoices")
+    };
+    for (invoice, before, item, moved, after) in [
+        (plain, "2026-11-16", 0, Some("2026-11-30"), "2026-11-30"),
+        (plain, "2026-11-30", 0, None, "2026-11-16"),
+        (halved, "2026-12-16", 0, Some("2026-11-30"), "2026-12-16"),
+        (halved, "2026-12-16", 0, Some("2027-01-04"), "2027-01-04"),
+    ] {
+        let entry = created.browse([invoice]).unwrap();
+        assert_eq!(due(&entry, &mut tx).await, Cell::Date(day(before)));
+        let items: Vec<i64> = tx
+            .query(
+                "SELECT id::int8 FROM account_move_line \
+                 WHERE move_id = $1 AND display_type = 'payment_term' ORDER BY id",
+                &[&invoice],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        tx.env()
+            .with_company(b.company)
+            .unwrap()
+            .records("account.move.line")
+            .unwrap()
+            .browse([items[item]])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell(
+                    "date_maturity",
+                    moved.map_or(Cell::Null, |moved| Cell::Date(day(moved))),
+                ),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            due(&entry, &mut tx).await,
+            Cell::Date(day(after)),
+            "{moved:?}"
+        );
     }
     tx.rollback().await.unwrap();
     h.cleanup().await.unwrap();

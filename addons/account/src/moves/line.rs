@@ -787,6 +787,39 @@ fn refuse_tax_rate(env: &Env, vals: &RawVals) -> Result<()> {
     Ok(())
 }
 
+/// Gives the posted invoices of `items` the last due date of their receivable or payable items, as
+/// the sync does for drafts.
+async fn show_last_due_date(tx: &mut Transaction, items: &Records) -> Result<()> {
+    tx.flush().await?;
+    let rows = tx
+        .query(
+            "SELECT m.id::int8, COALESCE(MAX(l.date_maturity), m.invoice_date, m.date) \
+             FROM account_move m \
+             JOIN account_move_line l ON l.move_id = m.id AND l.display_type = 'payment_term' \
+             WHERE m.state = 'posted' AND m.move_type = ANY($2::text[]) \
+               AND EXISTS (SELECT 1 FROM account_move_line i \
+                           WHERE i.move_id = m.id AND i.id = ANY($1) \
+                             AND i.display_type = 'payment_term') \
+             GROUP BY m.id",
+            &[&items.ids(), &crate::invoice::INVOICE_TYPES.to_vec()],
+        )
+        .await?;
+    let moves = items.env().records("account.move")?;
+    for row in &rows {
+        let read = |e| Error::db(format!("A due date could not be read: {e}"));
+        let invoice: i64 = row.try_get(0).map_err(read)?;
+        let due: Date = row.try_get(1).map_err(read)?;
+        moves
+            .browse([invoice])?
+            .write_base(
+                tx,
+                RawVals::new().set_cell("invoice_date_due", Cell::Date(due)),
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 async fn refuse_exchange_items(
     lines: &RecordSet<AccountMoveLine>,
     tx: &mut Transaction,
@@ -1507,7 +1540,11 @@ impl AccountMoveLine {
             .any(|field| vals.contains(field))
                 || vals.commands("tax_ids").is_some());
         if !amounts {
+            let redated = closed.is_empty() && vals.contains("date_maturity");
             sup.call(tx, this.as_records(), (vals,)).await?;
+            if redated {
+                show_last_due_date(tx, this.as_records()).await?;
+            }
             if sync_invoice {
                 crate::invoice::sync_lines(tx, &env, &move_ids).await?;
                 check_balanced(tx, &move_ids).await?;
