@@ -269,6 +269,28 @@ fn an_adjustment_waits_for_its_date_and_the_goods_keep_moving() {
     });
 }
 
+/// Check the fiscal close of a period that ends on this day.
+async fn fiscal_close(tx: &mut Transaction, company: i64, end: Date) -> erp_sdk::Result<()> {
+    tx.savepoint(async |tx| {
+        let period: i64 = tx
+            .query(
+                "UPDATE account_fiscal_period SET date_to=$2
+                 WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to RETURNING id",
+                &[&company, &end],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        tx.invalidate_all().await?;
+        tx.env()
+            .records("account.fiscal.period")?
+            .browse([period])?
+            .call(tx, "_check_subledger_close", ())
+            .await
+    })
+    .await
+}
+
 #[test]
 fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
     run(|| async {
@@ -354,27 +376,8 @@ fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
         )
         .await;
 
-        // The third product has a movement in the old period and only a later close. The first day of
-        // this test ends the fiscal period.
-        let period: i64 = tx
-            .query(
-                "UPDATE account_fiscal_period SET date_to=$2
-                 WHERE company_id=$1 AND kind='regular' AND $2 BETWEEN date_from AND date_to RETURNING id",
-                &[&b.f.company, &end],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        tx.invalidate_all().await.unwrap();
-
-        let fiscal = tx
-            .env()
-            .records("account.fiscal.period")
-            .unwrap()
-            .browse([period])
-            .unwrap();
-        let open = tx
-            .savepoint(async |tx| fiscal.call::<_, ()>(tx, "_check_subledger_close", ()).await)
+        // The third product has a movement in the old period and only a later close.
+        let open = fiscal_close(&mut tx, b.f.company, end)
             .await
             .unwrap_err()
             .to_string();
@@ -388,9 +391,6 @@ fn a_period_is_closed_after_the_goods_moved_in_the_next_one() {
         late.call::<_, ()>(&mut tx, "action_withdraw", ())
             .await
             .unwrap();
-        fiscal
-            .call::<_, ()>(&mut tx, "_check_subledger_close", ())
-            .await
-            .unwrap();
+        fiscal_close(&mut tx, b.f.company, end).await.unwrap();
     });
 }
