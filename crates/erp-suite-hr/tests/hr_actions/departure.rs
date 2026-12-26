@@ -345,7 +345,8 @@ fn an_upgrade_leaves_the_option_off_in_older_dialogs() {
 
 /// Before 1.11 the dialog left the contract open. The upgrade ends the contract of a person who
 /// left that way, so payroll stops; restoring the employee opens it again. The contract of an
-/// employee who still works here, or whose end date was kept on purpose, stays as it is.
+/// employee who still works here, or whose end date was kept on purpose, stays as it is; the
+/// upgrade only logs that the end date on the employee is another one.
 #[test]
 fn an_upgrade_ends_the_contracts_of_people_who_left() {
     run(|| async {

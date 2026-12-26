@@ -393,5 +393,27 @@ fn dashboard_separates_personal_status_and_current_company_officer_metrics() {
             assert_eq!(stats[key]["count"], count);
         }
         tx.rollback().await.unwrap();
+
+        // with a contract its own end date counts, and not once the renewal is there
+        for (name, from, to, ending) in [("Now", -30, Some(20), 1), ("Renewal", 21, None, 0)] {
+            let day = |offset| {
+                Cell::Date(erp_sdk::Date::from_days(
+                    erp_sdk::Date::today().days() + offset,
+                ))
+            };
+            let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+            create(
+                &mut tx,
+                "hr.employee.version",
+                named(name)
+                    .set_cell("employee_id", Cell::Id(person))
+                    .set_cell("date_start", day(from))
+                    .set_cell("date_end", to.map_or(Cell::Null, day)),
+            )
+            .await;
+            tx.commit().await.unwrap();
+            let staff = overview(&orm, officer).await;
+            assert_eq!(staff["workforce"]["contracts"]["count"], ending, "{name}");
+        }
     });
 }

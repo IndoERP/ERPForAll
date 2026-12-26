@@ -209,8 +209,10 @@ impl HrDepartureWizard {
             .set_cell("departure_description", desc_cell);
         let mut contracts = Vec::new();
         if update_end {
-            vals = vals.set_cell("contract_date_end", Cell::Date(last_day));
             contracts = close_contracts(tx, &employee, last_day).await?;
+            if employee.cell(tx, "current_version_id").await? == Cell::Null {
+                vals = vals.set_cell("contract_date_end", Cell::Date(last_day));
+            }
         }
         if archive {
             vals = vals.set_cell("active", Cell::Bool(false));

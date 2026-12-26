@@ -522,10 +522,14 @@ fn departure_registers_and_cancels() {
             cell(&mut tx, "hr.employee", person, "active").await,
             Cell::Bool(false)
         );
-        for field in ["departure_date", "contract_date_end"] {
+        for (field, value) in [
+            ("departure_date", Cell::Date(leaving)),
+            // Contract History holds the end date
+            ("contract_date_end", Cell::Null),
+        ] {
             assert_eq!(
                 cell(&mut tx, "hr.employee", person, field).await,
-                Cell::Date(leaving),
+                value,
                 "{field}"
             );
         }
@@ -793,6 +797,136 @@ fn contract_history_company_follows_the_employee() {
     });
 }
 
+/// The agreed terms are on the employee until there is a contract. After that the employee shows
+/// the contract in force, and other dates or another wage, which payroll would not pay, are
+/// refused.
+#[test]
+fn the_contract_in_force_holds_the_terms() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let company = xid(&db, "base", "main_company").await;
+        let admin_group = xid(&db, "base", "group_system").await;
+        let hr_group = xid(&db, "hr", "group_hr_user").await;
+        let pay_group = xid(&db, "hr", "group_hr_compensation").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let user = |login: &str, groups: &[i64]| {
+            let groups = groups
+                .iter()
+                .map(|id| RecId::from_real(*id).unwrap())
+                .collect();
+            named(login)
+                .set_cell("login", Cell::Str(login.into()))
+                .set_cell("company_id", Cell::Id(company))
+                .set_commands(
+                    "company_ids",
+                    [Command::Set(vec![RecId::from_real(company).unwrap()])],
+                )
+                .set_commands("group_ids", [Command::Set(groups)])
+        };
+        let users = tx
+            .env()
+            .records("res.users")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    user("terms-admin", &[admin_group]),
+                    user("terms-officer", &[hr_group, pay_group]),
+                ],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut tx = orm
+            .begin(erp_sdk::UserId::new(users.ids()[1]).unwrap())
+            .await
+            .unwrap();
+        let today = tx.env().context_today().unwrap();
+        let day = |offset: i32| Date::from_days(today.days() + offset);
+        let million = |amount: i64| Cell::Decimal((amount * 1_000_000).into());
+        let person = create(
+            &mut tx,
+            "hr.employee",
+            employee("Raised", company, None)
+                .set_cell("contract_date_start", Cell::Date(day(-400)))
+                .set_cell("wage", million(7)),
+        )
+        .await;
+        let shown = async |tx: &mut Transaction| {
+            let contract = cell(tx, "hr.employee", person, "current_version_id").await;
+            let wage = match contract {
+                Cell::Id(id) => cell(tx, "hr.employee.version", id, "wage").await,
+                _ => cell(tx, "hr.employee", person, "wage").await,
+            };
+            let Cell::Str(period) = cell(tx, "hr.employee", person, "contract_period_label").await
+            else {
+                panic!("no contract period");
+            };
+            (wage, period.to_string())
+        };
+        let agreed = format!("Since {}", day(-400));
+        assert_eq!(shown(&mut tx).await, (million(7), agreed.clone()));
+
+        let mut contracts = Vec::new();
+        for (name, from, to, wage, now) in [
+            ("First", -300, Some(-1), 8, 8),
+            ("Raise", 0, None, 9, 9),
+            ("Next year", 90, None, 10, 9),
+        ] {
+            let mut vals = named(name)
+                .set_cell("employee_id", Cell::Id(person))
+                .set_cell("date_start", Cell::Date(day(from)))
+                .set_cell("wage", million(wage));
+            if let Some(to) = to {
+                vals = vals.set_cell("date_end", Cell::Date(day(to)));
+            }
+            contracts.push(create(&mut tx, "hr.employee.version", vals).await);
+            assert_eq!(shown(&mut tx).await.0, million(now), "{name}");
+        }
+        assert_eq!(shown(&mut tx).await.1, format!("Since {today}"));
+        for (field, value) in [
+            ("wage", million(12)),
+            ("contract_date_start", Cell::Date(day(-10))),
+            ("contract_date_end", Cell::Date(day(10))),
+        ] {
+            let error = records(&tx, "hr.employee", person)
+                .write(&mut tx, RawVals::new().set_cell(field, value))
+                .await
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Validation, "{field}: {error}");
+            assert!(error.to_string().contains("Contract History"), "{error}");
+        }
+
+        // without the contract in force the next one counts, then the last one, then the terms
+        // on the employee again
+        for (cancelled, expected) in [
+            (contracts[1], (million(10), format!("Since {}", day(90)))),
+            (
+                contracts[2],
+                (million(8), format!("{} – {}", day(-300), day(-1))),
+            ),
+            (contracts[0], (million(7), agreed)),
+        ] {
+            records(&tx, "hr.employee.version", cancelled)
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("state", Cell::Str("cancelled".into())),
+                )
+                .await
+                .unwrap();
+            assert_eq!(shown(&mut tx).await, expected);
+        }
+        records(&tx, "hr.employee", person)
+            .write(&mut tx, RawVals::new().set_cell("wage", million(12)))
+            .await
+            .unwrap();
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// An internal user without the officer group reads an employee's name but not the note, the
 /// contract dates or a certificate; an officer's new employee takes the officer's time zone, and
 /// without one the company's.
@@ -891,6 +1025,7 @@ fn officer_fields_and_default_time_zone() {
             "contract_date_start",
             "contract_date_end",
             "contract_period_label",
+            "current_version_id",
             "employee_type_id",
         ] {
             let error = rec.read(&mut tx, &[field]).await.unwrap_err();

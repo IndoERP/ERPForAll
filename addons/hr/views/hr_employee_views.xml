@@ -181,13 +181,15 @@
               <group>
                 <group string="Contract Overview">
                   <field name="employee_type_id"/>
-                  <field name="contract_date_start"/>
-                  <field name="contract_date_end"/>
+                  <field name="current_version_id" invisible="not current_version_id"/>
+                  <field name="contract_period_label" invisible="not current_version_id"/>
+                  <field name="contract_date_start" invisible="current_version_id"/>
+                  <field name="contract_date_end" invisible="current_version_id"/>
                   <field name="work_schedule_id"/>
                 </group>
                 <group string="Compensation">
                   <field name="currency_id" invisible="1"/>
-                  <field name="wage"/>
+                  <field name="wage" invisible="current_version_id" help="The agreed wage before the first contract. Payroll pays only the contracts in Contract History."/>
                   <field name="hourly_cost"/>
                 </group>
               </group>

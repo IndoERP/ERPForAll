@@ -10,7 +10,7 @@ use erp_sdk::prelude::*;
 use erp_sdk::{Operation, ValueMap};
 
 use crate::counts::{as_field, count_by};
-use crate::version::reopen_contracts;
+use crate::version::{current_contracts, reopen_contracts};
 use crate::{HIERARCHY_DEPTH_KEY, ORG_CHART_ROWS_KEY, count_parameter};
 
 mod review;
@@ -274,7 +274,17 @@ pub struct HrEmployee {
         string = "Employee Type"
     )]
     pub employee_type_id: Option<RecId>,
-    /// Current contract start date.
+    /// The contract of Contract History that is in force today, else the next one, else the last
+    /// one. Its terms count; the three fields below are the terms agreed before the first contract.
+    #[field(
+        many2one,
+        comodel = "hr.employee.version",
+        compute = "_compute_current_version_id",
+        groups = "hr.group_hr_user",
+        string = "Current Contract"
+    )]
+    pub current_version_id: Option<RecId>,
+    /// Contract start date of an employee without a contract in Contract History.
     #[field(
         date,
         tracking = true,
@@ -282,7 +292,7 @@ pub struct HrEmployee {
         string = "Contract Start Date"
     )]
     pub contract_date_start: Option<Date>,
-    /// Current contract end date.
+    /// Contract end date of an employee without a contract in Contract History.
     #[field(
         date,
         tracking = true,
@@ -298,7 +308,8 @@ pub struct HrEmployee {
         string = "Contract Period"
     )]
     pub contract_period_label: Option<Arc<str>>,
-    /// Current monthly gross wage, restricted to compensation staff.
+    /// Monthly gross wage of an employee without a contract in Contract History, restricted to
+    /// compensation staff.
     #[field(
         monetary,
         currency_field = "currency_id",
@@ -640,6 +651,18 @@ impl HrEmployee {
             || vals.contains("user_id")
             || vals.contains("company_id");
         let employees = this.as_records();
+        let terms = ["contract_date_start", "contract_date_end", "wage"]
+            .iter()
+            .any(|field| vals.get(field).is_some_and(|value| *value != Cell::Null));
+        if terms && !this.env().su() {
+            let system = this.with_env(this.env().sudo(true));
+            let current = system.mapped(tx, HrEmployee::CURRENT_VERSION_ID).await?;
+            if current.iter().any(Option::is_some) {
+                return Err(Error::validation(
+                    "Contract History holds the dates and the wage of this employee. Change the contract there, or add a new contract from the day the terms change.",
+                ));
+            }
+        }
         // A bulk assignment may ask to fill empty slots only. Check the values after
         // acquiring the write lock, using the caller's field and record permissions.
         if assigning
@@ -787,16 +810,52 @@ impl HrEmployee {
         Ok(())
     }
 
-    #[compute(depends = ["contract_date_start", "contract_date_end"])]
+    #[compute(
+        depends = ["version_ids.state", "version_ids.date_start", "version_ids.date_end"],
+        depends_context = ["uid", "allowed_company_ids", "tz"]
+    )]
+    async fn _compute_current_version_id(
+        this: &RecordSet<HrEmployee>,
+        tx: &mut Transaction,
+        out: &mut Assign<'_, HrEmployee>,
+    ) -> Result<()> {
+        for (index, contract) in current_contracts(tx, this).await?.iter().enumerate() {
+            let id = contract
+                .as_ref()
+                .and_then(|contract| RecId::from_real(contract.id));
+            out.set(index, HrEmployee::CURRENT_VERSION_ID, id)?;
+        }
+        Ok(())
+    }
+
+    #[compute(
+        depends = [
+            "contract_date_start",
+            "contract_date_end",
+            "version_ids.state",
+            "version_ids.date_start",
+            "version_ids.date_end"
+        ],
+        depends_context = ["uid", "allowed_company_ids", "tz"]
+    )]
     async fn _compute_contract_period_label(
         this: &RecordSet<HrEmployee>,
         tx: &mut Transaction,
         out: &mut Assign<'_, HrEmployee>,
     ) -> Result<()> {
+        let contracts = current_contracts(tx, this).await?;
         let starts = this.mapped(tx, HrEmployee::CONTRACT_DATE_START).await?;
         let ends = this.mapped(tx, HrEmployee::CONTRACT_DATE_END).await?;
-        for (index, (start_opt, end_opt)) in starts.into_iter().zip(ends).enumerate() {
-            let label = match (start_opt, end_opt) {
+        for (index, (contract, dates)) in contracts
+            .iter()
+            .zip(starts.into_iter().zip(ends))
+            .enumerate()
+        {
+            let dates = match contract {
+                Some(contract) => (Some(contract.start), contract.end),
+                None => dates,
+            };
+            let label = match dates {
                 (Some(s), Some(e)) => Some(Arc::<str>::from(format!("{s} – {e}"))),
                 (Some(s), None) => Some(Arc::<str>::from(format!("Since {s}"))),
                 (None, Some(e)) => Some(Arc::<str>::from(format!("Until {e}"))),

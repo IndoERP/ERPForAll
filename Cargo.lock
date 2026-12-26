@@ -1825,6 +1825,7 @@ dependencies = [
  "erp-addon-web-gantt",
  "erp-sdk",
  "toml 0.8.23",
+ "tracing",
 ]
 
 [[package]]
