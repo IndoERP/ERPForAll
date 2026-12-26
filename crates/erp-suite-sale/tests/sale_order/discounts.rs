@@ -1390,34 +1390,54 @@ fn only_cancelled_or_fully_reversed_bills_release_the_invoice_address() {
         let mut tx = audited(&installed).await;
         let world = world(&mut tx).await;
         let env = billing(&mut tx, &world).await;
-        let next = partner(&mut tx,RawVals::new().set_cell("name",Cell::Str("Contoh Billing".into()))).await;
+        let next = partner(
+            &mut tx,
+            RawVals::new().set_cell("name", Cell::Str("Contoh Billing".into())),
+        )
+        .await;
         let service = super::lines::product(&mut tx, "Installation", "service", "order").await;
-        for posted in [false,true] {
-            let order = order(&mut tx, &world,RawVals::new()).await.with_env(env.clone());
+        for posted in [false, true] {
+            let order = order(&mut tx, &world, RawVals::new())
+                .await
+                .with_env(env.clone());
             line(&mut tx, &order, 2, "100", &[], of(service)).await;
-            act(&mut tx,&order,"action_confirm").await.unwrap();
-            let original=bill(&mut tx,&order).await;
-            let change=|| RawVals::new().set_cell("partner_invoice_id",Cell::Id(next));
-            assert!(write(&mut tx,&order,change()).await.is_err());
+            act(&mut tx, &order, "action_confirm").await.unwrap();
+            let original = bill(&mut tx, &order).await;
+            let change = || RawVals::new().set_cell("partner_invoice_id", Cell::Id(next));
+            assert!(write(&mut tx, &order, change()).await.is_err());
             if posted {
-                act(&mut tx,&original,"action_post").await.unwrap();
-                assert!(write(&mut tx,&order,change()).await.is_err());
-                let wizard=env.records("account.move.reversal").unwrap().create(
-                    &mut tx,vec![RawVals::new()
-                        .set_cell("move_id",Cell::Id(original.ids()[0]))
-                        .set_cell("refund_method",Cell::Str("cancel".into()))
-                        .set_cell("reason", Cell::Str("Correct invoice address".into()))]
-                ).await.unwrap();
-                let _: Value=wizard.call(&mut tx,"reverse_moves",()).await.unwrap();
+                act(&mut tx, &original, "action_post").await.unwrap();
+                assert!(write(&mut tx, &order, change()).await.is_err());
+                let wizard = env
+                    .records("account.move.reversal")
+                    .unwrap()
+                    .create(
+                        &mut tx,
+                        vec![
+                            RawVals::new()
+                                .set_cell("move_id", Cell::Id(original.ids()[0]))
+                                .set_cell("refund_method", Cell::Str("cancel".into()))
+                                .set_cell("reason", Cell::Str("Correct invoice address".into())),
+                        ],
+                    )
+                    .await
+                    .unwrap();
+                let _: Value = wizard.call(&mut tx, "reverse_moves", ()).await.unwrap();
             } else {
-                act(&mut tx,&original,"button_cancel").await.unwrap();
+                act(&mut tx, &original, "button_cancel").await.unwrap();
             }
-            write(&mut tx,&order,change()).await.unwrap();
-            let replacement=bill(&mut tx,&order).await;
-            assert_eq!(many2one(&mut tx,&replacement,"partner_id").await,Some(next));
-            assert_eq!(many2one(&mut tx,&original,"partner_id").await,Some(world.customer));
-            act(&mut tx,&replacement,"action_post").await.unwrap();
-            nothing_to_bill(&mut tx,&order).await;
+            write(&mut tx, &order, change()).await.unwrap();
+            let replacement = bill(&mut tx, &order).await;
+            assert_eq!(
+                many2one(&mut tx, &replacement, "partner_id").await,
+                Some(next)
+            );
+            assert_eq!(
+                many2one(&mut tx, &original, "partner_id").await,
+                Some(world.customer)
+            );
+            act(&mut tx, &replacement, "action_post").await.unwrap();
+            nothing_to_bill(&mut tx, &order).await;
         }
         tx.rollback().await.unwrap();
         db.cleanup().await.unwrap();
