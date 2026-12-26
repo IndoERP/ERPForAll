@@ -153,6 +153,39 @@ impl Shop {
         )
         .await
     }
+    /// A published recipe for `base` tables that takes `boards` boards.
+    async fn recipe(&self, tx: &mut Transaction, from: Date, base: i32, boards: i32) -> i64 {
+        let bom = create(
+            tx,
+            "mrp.bom",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Table".into()))
+                .set_cell("company_id", Cell::Id(self.company))
+                .set_cell("product_id", Cell::Id(self.made))
+                .set_cell("revision", Cell::Str("1".into()))
+                .set_cell("quantity", Cell::Decimal(base.into()))
+                .set_cell("effective_from", Cell::Date(from)),
+        )
+        .await;
+        let id = bom.int().unwrap();
+        for (product, role, quantity) in [
+            (self.bought, "component", boards),
+            (self.made, "primary", base),
+        ] {
+            create(
+                tx,
+                "mrp.bom.line",
+                RawVals::new()
+                    .set_cell("bom_id", Cell::Id(id))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("role", Cell::Str(role.into()))
+                    .set_cell("quantity", Cell::Decimal(quantity.into())),
+            )
+            .await;
+        }
+        bom.call::<(), ()>(tx, "action_publish", ()).await.unwrap();
+        id
+    }
     async fn forecast(
         &self,
         tx: &mut Transaction,
@@ -313,33 +346,7 @@ fn a_planner_withdraws_a_draft_order_and_the_plan_forgets_it() {
         let plan = shop.plan(&mut tx).await;
         shop.rule(&mut tx, shop.made, "make", 1).await;
         shop.rule(&mut tx, shop.bought, "buy", 1).await;
-        let bom = create(
-            &mut tx,
-            "mrp.bom",
-            RawVals::new()
-                .set_cell("name", Cell::Str("Table".into()))
-                .set_cell("company_id", Cell::Id(shop.company))
-                .set_cell("product_id", Cell::Id(shop.made))
-                .set_cell("revision", Cell::Str("1".into()))
-                .set_cell("effective_from", Cell::Date(shop.week(-4))),
-        )
-        .await;
-        for (product, role, quantity) in [(shop.bought, "component", 4), (shop.made, "primary", 1)]
-        {
-            create(
-                &mut tx,
-                "mrp.bom.line",
-                RawVals::new()
-                    .set_cell("bom_id", Cell::Id(bom.int().unwrap()))
-                    .set_cell("product_id", Cell::Id(product))
-                    .set_cell("role", Cell::Str(role.into()))
-                    .set_cell("quantity", Cell::Decimal(quantity.into())),
-            )
-            .await;
-        }
-        bom.call::<(), ()>(&mut tx, "action_publish", ())
-            .await
-            .unwrap();
+        shop.recipe(&mut tx, shop.week(-4), 1, 4).await;
         let forecast = shop.forecast(&mut tx, shop.made, 1, 100).await;
         let source = forecast.int().unwrap();
         let expected = [
@@ -454,5 +461,89 @@ fn a_cancelled_order_is_no_supply_and_its_demand_is_planned_again() {
         // Neither its output nor its boards count any more, and the demand comes back once.
         assert_eq!(quantities(&requirements(&mut tx, &plan).await), expected);
         assert_eq!(quantities(&requirements(&mut tx, &plan).await), expected);
+    });
+}
+
+#[test]
+fn a_late_order_starts_today_with_the_recipe_that_was_published_today() {
+    run(|| async {
+        let shop = shop().await;
+        let mut tx = shop.begin(shop.planner).await;
+        let today: Date = tx
+            .query(
+                "SELECT (CURRENT_TIMESTAMP AT TIME ZONE coalesce(nullif(tz,''),'UTC'))::date FROM res_company WHERE id=$1",
+                &[&shop.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let plan = shop.plan(&mut tx).await;
+        for (product, sourcing) in [(shop.made, "make"), (shop.bought, "buy")] {
+            shop.rule(&mut tx, product, sourcing, 1)
+                .await
+                .write(&mut tx, RawVals::new().set_cell("lead_days", Cell::Int(30)))
+                .await
+                .unwrap();
+        }
+        shop.recipe(&mut tx, today, 1, 4).await;
+        let source = shop
+            .forecast(&mut tx, shop.made, 0, 10)
+            .await
+            .int()
+            .unwrap();
+        let open = requirements(&mut tx, &plan).await;
+        assert_eq!(
+            open.iter().map(|p| (p.1, p.2, p.3)).collect::<Vec<_>>(),
+            [
+                (shop.bought, 40.into(), source),
+                (shop.made, 10.into(), source)
+            ]
+        );
+        for (id, ..) in &open {
+            let suggested = proposal(&tx, *id);
+            for field in ["start_date", "need_date"] {
+                assert_eq!(
+                    suggested.cell(&mut tx, field).await.unwrap(),
+                    Cell::Date(today),
+                    "{field}"
+                );
+            }
+        }
+
+        // The planner approves on the day after the calculation: the order still starts today.
+        tx.execute(
+            "UPDATE mrp_supply_proposal SET need_date=need_date-1,start_date=start_date-1",
+            &[],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        let mut tx = shop.begin(shop.planner).await;
+        let plan = plan.with_env(tx.env());
+        let accepted = proposal(&tx, open[1].0);
+        action(&accepted, &mut tx, "action_approve").await;
+        for field in ["start_date", "need_date"] {
+            assert_eq!(
+                accepted.cell(&mut tx, field).await.unwrap(),
+                Cell::Date(today),
+                "{field}"
+            );
+        }
+        // The overdue demand is covered by the draft and by the released order, and never made twice.
+        let order = accepted.related(&mut tx, "production_id").await.unwrap();
+        for release in [false, true] {
+            if release {
+                order
+                    .call::<(), ()>(&mut tx, "action_release", ())
+                    .await
+                    .unwrap();
+            }
+            let left = requirements(&mut tx, &plan).await;
+            assert_eq!(
+                left.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(),
+                [(shop.bought, 40.into())],
+                "released: {release}"
+            );
+        }
     });
 }

@@ -46,6 +46,8 @@ pub struct Ingredient {
 }
 #[derive(Default)]
 pub struct Inputs {
+    /// Nothing can be started, ordered or used before this day.
+    pub today: Day,
     pub rules: BTreeMap<Product, Rule>,
     pub revisions: BTreeMap<i64, Revision>,
     pub balances: BTreeMap<Product, Decimal>,
@@ -97,6 +99,13 @@ fn component_qty(line: &Ingredient, parent_qty: Decimal, batch: Decimal) -> Resu
 }
 
 impl Inputs {
+    /// The day on which work for a need has to start. Work that is late starts today.
+    fn start(&self, need: Day, lead: i32) -> Result<Day> {
+        Ok(need
+            .checked_sub(lead)
+            .ok_or_else(precision)?
+            .max(self.today))
+    }
     fn effective_revision(&self, product: Product, day: Day) -> Result<Option<i64>> {
         let mut choices = self.revisions.iter().filter(|(_, r)| {
             r.product == product
@@ -207,7 +216,7 @@ impl Inputs {
             let Some(rule) = self.rules.get(&p).filter(|r| r.vendor.is_none()) else {
                 continue;
             };
-            let start = day.checked_sub(rule.lead).ok_or_else(precision)?;
+            let start = self.start(day, rule.lead)?;
             // A product already covered by on-hand or scheduled supply needs no revision.
             // If its net demand is positive, proposals() reports the missing definition.
             let Some(id) = self.effective_revision(p, start)? else {
@@ -272,7 +281,9 @@ impl Inputs {
                 .checked_sub(safety)
                 .ok_or_else(precision)?;
             for need in needs {
-                while let Some((_, qty)) = receipts.next_if(|r| r.0 <= need.day) {
+                // An overdue need and an overdue receipt both count today.
+                let day = need.day.max(self.today);
+                while let Some((_, qty)) = receipts.next_if(|r| r.0 <= day) {
                     balance = balance.checked_add(qty).ok_or_else(precision)?;
                 }
                 balance = balance.checked_sub(need.qty).ok_or_else(precision)?;
@@ -289,7 +300,7 @@ impl Inputs {
                     Decimal::ZERO.checked_sub(balance).ok_or_else(precision)?,
                     r.lot,
                 )?;
-                let start = need.day.checked_sub(r.lead).ok_or_else(precision)?;
+                let start = self.start(day, r.lead)?;
                 let bom = if r.vendor.is_none() {
                     Some(self.published(product, start)?)
                 } else {
@@ -298,10 +309,7 @@ impl Inputs {
                 balance = balance.checked_add(quantity).ok_or_else(precision)?;
                 if let Some(id) = bom {
                     for (output, qty) in self.secondary_outputs(id, quantity)? {
-                        self.receipts
-                            .entry(output)
-                            .or_default()
-                            .push((need.day, qty));
+                        self.receipts.entry(output).or_default().push((day, qty));
                     }
                     for (child, qty) in self.ingredients(id, quantity, start)? {
                         self.needs.entry(child).or_default().push(Demand {
@@ -317,7 +325,7 @@ impl Inputs {
                 planned.push(Proposal {
                     product,
                     qty: quantity,
-                    day: need.day,
+                    day,
                     start,
                     origin: need.origin,
                     bom,

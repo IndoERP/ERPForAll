@@ -158,6 +158,42 @@ fn selected_revision_uses_start_date_and_rejects_ambiguity() {
     assert_eq!(x.proposals().unwrap()[0].bom, Some(20));
 }
 #[test]
+fn late_work_starts_today_with_the_recipe_of_today() {
+    // The need, and the revision that ended on day 9 when there is one.
+    for (need, old) in [(12, false), (12, true), (4, true)] {
+        let mut x = Inputs {
+            today: 10,
+            ..Inputs::default()
+        };
+        x.rules.extend([(1, make(5, 1)), (2, buy(3, 1))]);
+        x.needs.insert(1, vec![demand(need, 6, 4)]);
+        let mut new = bom(1, 1, vec![ingredient(2, 2)]);
+        new.from = Some(10);
+        x.revisions.insert(21, new);
+        if old {
+            let mut ended = bom(1, 1, vec![ingredient(2, 9)]);
+            ended.through = Some(9);
+            x.revisions.insert(20, ended);
+        }
+        // Five of the twelve parts were due yesterday and still count.
+        x.receipts.insert(2, vec![(9, 5.into())]);
+        let out: Vec<_> = x
+            .proposals()
+            .unwrap()
+            .into_iter()
+            .map(|p| (p.product, p.qty, p.start, p.day, p.bom))
+            .collect();
+        assert_eq!(
+            out,
+            [
+                (1, 6.into(), 10, need.max(10), Some(21)),
+                (2, 7.into(), 10, 10, None)
+            ],
+            "need on day {need}, earlier revision {old}"
+        );
+    }
+}
+#[test]
 fn published_cycles_and_missing_supply_policy_are_explicit_errors() {
     let mut x = Inputs::default();
     x.rules.extend([(1, make(0, 1)), (2, make(0, 1))]);
