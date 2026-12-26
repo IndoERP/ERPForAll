@@ -1550,12 +1550,7 @@ pub(crate) async fn fallback_account(
     company: i64,
     wanted: &'static str,
 ) -> Result<i64> {
-    let path = env
-        .records("res.company")?
-        .browse([company])?
-        .cell(tx, "parent_path")
-        .await?;
-    let companies = company_with_parents(company, text(&path, "parent_path")?.as_deref())?;
+    let companies = company_line(tx, env, company).await?;
     let found = env
         .records("account.account")?
         .search(
@@ -1586,6 +1581,20 @@ pub(crate) async fn fallback_account(
     }
     let configured = settings::configured_code(tx, company, wanted).await?;
     choose_account(wanted, company, &candidates, configured.as_deref())
+}
+
+/// `company` and the companies above it.
+pub(crate) async fn company_line(
+    tx: &mut Transaction,
+    env: &Env,
+    company: i64,
+) -> Result<Vec<i64>> {
+    let path = env
+        .records("res.company")?
+        .browse([company])?
+        .cell(tx, "parent_path")
+        .await?;
+    company_with_parents(company, text(&path, "parent_path")?.as_deref())
 }
 
 /// `company` and its parent companies, from its `parent_path` (`1/4/9/` for company 9 under 4
