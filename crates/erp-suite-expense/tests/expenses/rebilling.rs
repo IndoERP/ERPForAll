@@ -284,6 +284,12 @@ fn charges_and_used_up_advances_can_be_taken_back() {
         let orm = ui_orm(&db, &installed).await;
         let mut tx = system(&orm, company).await;
         let product = service(&mut tx, "Rebilled costs", &[]).await;
+        // Product labels use the reader's policy even for a direct system read.
+        let service = record(&tx, "product.product", product);
+        assert_eq!(
+            service.cell(&mut tx, "display_name").await.unwrap(),
+            text("Rebilled costs")
+        );
         invoiced_charge(&mut tx, &office, product).await;
         cancelled_order(&mut tx, &office, product).await;
         tax_in_the_price(&mut tx, &office).await;
