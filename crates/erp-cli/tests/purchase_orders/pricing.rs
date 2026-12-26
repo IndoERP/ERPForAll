@@ -891,14 +891,28 @@ fn a_converted_price_keeps_the_decimals_of_product_price() {
             .await;
             foreign.push(currency);
         }
-        // 5 a dozen, ordered in units: 0.41666.. of the company currency, 66.67 pounds
+        // kept and priced by the dozen at 5, ordered by the piece: 0.41666.. of the company
+        // currency, 66.67 pounds
+        let washer = made(
+            tx,
+            w.main,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Washer"))
+                .set_cell("uom_id", Cell::Id(w.k.dozen))
+                .set_commands(
+                    "uom_ids",
+                    [Command::link(RecId::from_real(w.k.unit).unwrap())],
+                ),
+        )
+        .await;
         made(
             tx,
             w.main,
             "product.supplierinfo",
             RawVals::new()
                 .set_cell("partner_id", Cell::Id(w.k.vendor))
-                .set_cell("product_id", Cell::Id(w.k.bolt))
+                .set_cell("product_id", Cell::Id(washer))
                 .set_cell("uom_id", Cell::Id(w.k.dozen))
                 .set_cell("price", decimal("5")),
         )
@@ -910,11 +924,13 @@ fn a_converted_price_keeps_the_decimals_of_product_price() {
                 .set_commands(
                     "order_line",
                     [Command::Create(
-                        line_vals(product).set_cell("product_qty", decimal(qty)),
+                        line_vals(product)
+                            .set_cell("uom_id", Cell::Id(w.k.unit))
+                            .set_cell("product_qty", decimal(qty)),
                     )],
                 )
         };
-        let po = order(tx, &[w.main], in_currency(foreign[1], w.k.bolt, "12")).await;
+        let po = order(tx, &[w.main], in_currency(foreign[1], washer, "12")).await;
         let line = lines_of(tx, &[w.main], &po).await.remove(0);
         assert_eq!(num(tx, &line, "price_unit").await, dec("66.67"));
 
