@@ -274,7 +274,8 @@ over template attribute lines (`product.template.attribute.line` and `product.te
 ## Customer pricelists
 
 `product.pricelist` and `product.pricelist.item` provide tiered pricing rules:
-1. **Precedence order**: `applied_on` (`0_product_variant` > `1_product` > `2_product_category` > `3_global`), then `min_quantity desc`, then `date_start desc`, then `id desc`.
+1. **Precedence order**: `applied_on` (`0_product_variant` > `1_product` > `2_product_category` > `3_global`), then `min_quantity desc`, then `date_start desc nulls last`, then `date_end`, then `id desc`.
+   A temporary price therefore wins over the permanent rule of the same scope and quantity during its period, whichever was entered first. A rule entered without a minimum quantity has the minimum 0. A returned (negative) quantity is compared by its size.
 2. **Formulas**:
    - `fixed`: Evaluates to `fixed_price`.
    - `discount`: Evaluates to `base_price * (1 - discount / 100)`.

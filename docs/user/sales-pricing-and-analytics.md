@@ -25,6 +25,7 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 2. Click **New** (or open a pricelist) to define:
    * **Currency**: Sell in local or foreign currency (using exchange rates from **Settings → Reference Data → Currencies**).
    * **Price Rules**: Add rules by product, variant, or category with **Minimum Quantity** thresholds, **Validity Dates**, and pricing computation (**Fixed Price**, **Percentage Discount**, or **Formula** based on public price or cost + markup).
+     A rule with validity dates wins during its period over a permanent rule for the same products and quantity.
 3. Assign a default pricelist on each customer contact or pick one per quotation.
 
 ![Pricelists manage wholesale, VIP, reseller, and foreign-currency pricing tiers automatically on quotations.](../assets/user-manual/sales/pricelists.webp)

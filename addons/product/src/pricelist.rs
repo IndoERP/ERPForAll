@@ -122,7 +122,7 @@ impl ProductPricelist {
 #[model(
     name = "product.pricelist.item",
     description = "Pricelist Rule",
-    order = "applied_on, min_quantity desc, date_start desc, id desc",
+    order = "applied_on, min_quantity desc, date_start desc nulls last, date_end, id desc",
     company_access = parent(edge = "pricelist_id"),
 )]
 pub struct ProductPricelistItem {
@@ -164,7 +164,13 @@ pub struct ProductPricelistItem {
     pub categ_id: Option<RecId>,
 
     /// Minimum threshold quantity.
-    #[field(float, digits = 0, string = "Min. Quantity")]
+    #[field(
+        float,
+        digits = 0,
+        default = 0,
+        required = true,
+        string = "Min. Quantity"
+    )]
     pub min_quantity: Decimal,
 
     /// Validity start datetime.
@@ -387,6 +393,8 @@ impl ProductPricelist {
 
     /// The rule of this one pricelist that applies to `product_id` at `quantity` on `date`, the
     /// first in the pricelist's rule order; `None` when no rule applies (the list price is used).
+    /// Without a `date` the rules of now apply. A returned quantity, which is negative, has the
+    /// price of its size.
     ///
     /// # Errors
     ///
@@ -430,6 +438,8 @@ impl ProductPricelist {
         let mut prod_cat_path: Option<String> = None;
         let mut rule_cat_paths = std::collections::BTreeMap::<i64, String>::new();
 
+        let quantity = quantity.abs();
+        let target_date = date.unwrap_or_else(DateTime::now);
         let mut best_item: Option<Records> = None;
         for (idx, item_rec_id) in items.rec_ids().iter().enumerate() {
             let min_qty = cell_decimal(min_qtys[idx].clone(), "min_quantity")?;
@@ -437,17 +447,15 @@ impl ProductPricelist {
                 continue;
             }
 
-            if let Some(target_date) = date {
-                if let Cell::DateTime(start) = date_starts[idx]
-                    && target_date < start
-                {
-                    continue;
-                }
-                if let Cell::DateTime(end) = date_ends[idx]
-                    && target_date > end
-                {
-                    continue;
-                }
+            if let Cell::DateTime(start) = date_starts[idx]
+                && target_date < start
+            {
+                continue;
+            }
+            if let Cell::DateTime(end) = date_ends[idx]
+                && target_date > end
+            {
+                continue;
             }
 
             let applied_on = cell_str(applied_ons[idx].clone(), "applied_on")?;
