@@ -265,8 +265,11 @@ The variant generator engine (`addons/product/src/variant_generator.rs`) evaluat
 over template attribute lines (`product.template.attribute.line` and `product.template.attribute.value`):
 - **Generation modes**:
   - `always`: All valid variant combinations are generated immediately (`SPEC-PRODUCT-013`).
-  - `dynamic`: Variant records are created on-demand during document entry (`SPEC-PRODUCT-014`).
-  - `no_variant`: The values never create variants, so they change neither the price nor the stock item.
+  - `dynamic`: Only `create_or_get_dynamic_variant` creates a variant (`SPEC-PRODUCT-014`). Documents do not
+    call it yet, so an attribute with this mode is refused on a product line: the product would have no variant
+    to sell. A product that has such a line already keeps its variants.
+  - `no_variant`: The attribute only describes the product. It creates no variant rows; a product with only such
+    attributes has one variant. These values change neither the price nor the stock item.
 - **Exclusion rules**: Combinations matching `excluded_value_ids` are pruned (`SPEC-PRODUCT-021`). If all combinations are excluded, matrix generation raises a validation error (`SPEC-PRODUCT-028`).
 - **Dynamic limit**: Combination counts exceeding `product.dynamic_variant_limit` (default 1000) are rejected (`SPEC-PRODUCT-027`).
 - **Changed attribute lines**: a product always keeps at least one variant to sell.
