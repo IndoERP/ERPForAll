@@ -183,6 +183,18 @@ impl Plant {
             .await
             .unwrap();
         let documents = order.documents(tx, "production_settlement", "draft").await;
+        self.approve(tx, &documents).await;
+        let mut amounts = Vec::new();
+        for document in documents.iter() {
+            let Cell::Decimal(amount) = document.cell(tx, "amount").await.unwrap() else {
+                unreachable!("A settlement has an amount")
+            };
+            amounts.push(amount);
+        }
+        amounts
+    }
+
+    async fn approve(&self, tx: &mut Transaction, documents: &Records) {
         for (user, step) in [
             (self.preparer, "action_submit"),
             (self.manager, "action_approve"),
@@ -195,15 +207,9 @@ impl Plant {
                     .unwrap();
             }
         }
-        let mut amounts = Vec::new();
         for document in documents.iter() {
             assert_eq!(document.cell(tx, "state").await.unwrap(), text("posted"));
-            let Cell::Decimal(amount) = document.cell(tx, "amount").await.unwrap() else {
-                unreachable!("A settlement has an amount")
-            };
-            amounts.push(amount);
         }
-        amounts
     }
 
     async fn wip_balance(&self, tx: &mut Transaction) -> Decimal {
@@ -228,6 +234,19 @@ impl Order {
         quantity: i64,
         original: Option<i64>,
     ) -> i64 {
+        self.attempt(tx, kind, material, quantity, original)
+            .await
+            .unwrap()
+    }
+
+    async fn attempt(
+        &self,
+        tx: &mut Transaction,
+        kind: &str,
+        material: i64,
+        quantity: i64,
+        original: Option<i64>,
+    ) -> erp_sdk::prelude::Result<i64> {
         let event = create(
             tx,
             "mrp.event",
@@ -240,8 +259,8 @@ impl Order {
                 .set_cell("reason", text("Recorded on the shop floor")),
         )
         .await;
-        event.call::<_, ()>(tx, "action_post", ()).await.unwrap();
-        event.int().unwrap()
+        event.call::<_, ()>(tx, "action_post", ()).await?;
+        event.int()
     }
 
     async fn consume(&self, tx: &mut Transaction, quantity: i64) -> i64 {
@@ -331,6 +350,88 @@ fn a_second_manager_settles_a_short_order_and_the_order_closes() {
         assert_eq!(p.settle(&mut tx, &order).await, [200_000.into()]);
         assert_eq!(order.stock_value(&mut tx).await, 1_000_000.into());
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.close(&mut tx).await;
+    });
+}
+
+#[test]
+fn every_batch_enters_stock_at_the_cost_of_its_units() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 40).await;
+        // Each output takes its own material.
+        let order = p.order(&mut tx, "backflush", 10).await;
+        for batches in 1..=2 {
+            order.produce(&mut tx, 5).await;
+            assert_eq!(
+                order.receipts(&mut tx).await,
+                vec![Decimal::from(500_000); batches]
+            );
+            assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        }
+        assert!(p.settle(&mut tx, &order).await.is_empty());
+        order.close(&mut tx).await;
+
+        // Material that is recorded late limits the first batch, and the settlement evens it out.
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 4).await;
+        order.produce(&mut tx, 5).await;
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.consume(&mut tx, 16).await;
+        order.produce(&mut tx, 5).await;
+        assert_eq!(
+            order.receipts(&mut tx).await,
+            [200_000.into(), 800_000.into()]
+        );
+        assert_eq!(
+            p.settle(&mut tx, &order).await,
+            [300_000.into(), (-300_000).into()]
+        );
+        assert_eq!(order.stock_value(&mut tx).await, 1_000_000.into());
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.close(&mut tx).await;
+    });
+}
+
+#[test]
+fn output_received_again_after_rework_or_unbuild_keeps_its_cost() {
+    run(|| async {
+        let (_db, p, mut tx) = plant().await;
+        p.material(&mut tx, 40).await;
+        let order = p.order(&mut tx, "manual", 10).await;
+        order.consume(&mut tx, 20).await;
+        let first = order.produce(&mut tx, 10).await;
+        order
+            .post(&mut tx, "rework", order.output, 2, Some(first))
+            .await;
+        assert_eq!(p.wip_balance(&mut tx).await, 200_000.into());
+        order.produce(&mut tx, 2).await;
+        assert_eq!(
+            order.receipts(&mut tx).await,
+            [1_000_000.into(), 200_000.into()]
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert!(p.settle(&mut tx, &order).await.is_empty());
+        order.close(&mut tx).await;
+
+        let order = p.order(&mut tx, "manual", 10).await;
+        let issue = order.consume(&mut tx, 20).await;
+        let first = order.produce(&mut tx, 10).await;
+        order
+            .post(&mut tx, "unbuild", order.output, 10, Some(first))
+            .await;
+        order
+            .post(&mut tx, "unbuild", order.component, 20, Some(issue))
+            .await;
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        order.consume(&mut tx, 20).await;
+        order.produce(&mut tx, 10).await;
+        assert_eq!(
+            order.receipts(&mut tx).await,
+            [1_000_000.into(), 1_000_000.into()]
+        );
+        assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
+        assert!(p.settle(&mut tx, &order).await.is_empty());
         order.close(&mut tx).await;
     });
 }

@@ -124,41 +124,151 @@ const OUTPUTS:&str="
      WHERE e.material_id=m.id AND d.book_id=$2 AND d.event='production_receipt'),0)
  FROM mrp_material m WHERE m.production_id=$1 AND m.role<>'component' ORDER BY m.id";
 
+const COMPONENTS: &str = "
+ SELECT m.planned_qty,-SUM(d.quantity),
+ SUM(-d.source_value + COALESCE((SELECT SUM(a.amount) FROM stock_cost_issue_restatement a
+     WHERE a.distribution_id=d.id AND a.account_id=$3),0)),BOOL_AND(d.counterpart_account_id=$3)
+ FROM mrp_material m JOIN mrp_event e ON e.material_id=m.id JOIN stock_cost_distribution d ON d.move_id=e.move_id
+ WHERE m.production_id=$1 AND m.role='component' AND d.book_id=$2
+ AND d.event IN ('production_issue','production_receipt') GROUP BY m.id ORDER BY m.id";
+/// Quantity and value that each output keeps after its own rework and unbuild.
+const RETAINED: &str = "
+ SELECT m.id,m.role,m.planned_qty,m.fixed_cost,m.allocation_percent,COALESCE(kept.quantity,0),COALESCE(kept.value,0)
+ FROM mrp_material m LEFT JOIN LATERAL (SELECT SUM(d.quantity) AS quantity,
+     SUM(d.source_value - COALESCE((SELECT SUM(a.amount) FROM stock_cost_issue_restatement a
+             WHERE a.distribution_id=d.id AND a.account_id=$3),0)
+         + COALESCE((SELECT SUM(a.amount) FROM stock_cost_adjustment a WHERE a.receipt_id=d.id AND a.state='posted'
+             AND a.kind IN ('conversion_cost','production_settlement')),0)) AS value
+     FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id
+     WHERE e.material_id=m.id AND d.book_id=$2 AND d.event IN ('production_issue','production_receipt')) kept ON true
+ WHERE m.production_id=$1 AND m.role<>'component' ORDER BY m.id";
+fn unissued() -> Error {
+    Error::validation(
+        "Post component consumption to the order's WIP account before receiving or settling production.",
+    )
+}
+async fn conversion(tx: &mut Transaction, order: i64, book: i64) -> Result<Decimal> {
+    tx.query("SELECT COALESCE(SUM(a.amount),0) FROM mrp_event e
+        JOIN stock_cost_distribution d ON d.move_id=e.move_id AND d.book_id=$2 AND d.event='production_receipt'
+        JOIN stock_cost_adjustment a ON a.receipt_id=d.id AND a.kind='conversion_cost' AND a.state='posted'
+        WHERE e.production_id=$1 AND e.kind='produce'",&[&order,&book]).await?[0].try_get(0).map_err(db)
+}
+
+/// Split the cost that reached the order over everything it produced.
 async fn allocations(
     tx: &mut Transaction,
     order: i64,
     book: i64,
     wip: i64,
     inc: Decimal,
-    final_qty: bool,
 ) -> Result<Vec<(Output, Decimal)>> {
     let basis = tx.query(COSTS, &[&order, &book, &wip]).await?;
     if basis[0].try_get::<_, Option<bool>>(1).map_err(db)? != Some(true) {
-        return Err(Error::validation(
-            "Post component consumption to the order's WIP account before receiving or settling production.",
-        ));
+        return Err(unissued());
     }
     let materials: Decimal = basis[0].try_get(0).map_err(db)?;
-    let conversion:Decimal=tx.query("SELECT COALESCE(SUM(a.amount),0) FROM mrp_event e
-        JOIN stock_cost_distribution d ON d.move_id=e.move_id AND d.book_id=$2 AND d.event='production_receipt'
-        JOIN stock_cost_adjustment a ON a.receipt_id=d.id AND a.kind='conversion_cost' AND a.state='posted'
-        WHERE e.production_id=$1 AND e.kind='produce'",&[&order,&book]).await?[0].try_get(0).map_err(db)?;
-    let total = materials.checked_add(conversion).ok_or_else(arithmetic)?;
+    let total = materials
+        .checked_add(conversion(tx, order, book).await?)
+        .ok_or_else(arithmetic)?;
     let mut outputs = Vec::new();
     for row in tx.query(OUTPUTS, &[&order, &book]).await? {
-        outputs.push(Output {
-            key: row.try_get(0).map_err(db)?,
-            primary: row.try_get::<_, &str>(1).map_err(db)? == "primary",
-            quantity: row.try_get(if final_qty { 5 } else { 2 }).map_err(db)?,
-            fixed: row.try_get(3).map_err(db)?,
-            percent: row.try_get(4).map_err(db)?,
-        });
+        outputs.push(output(&row, 5)?);
     }
-    let values = budgets(&outputs, total, inc, final_qty)?;
+    let values = budgets(&outputs, total, inc, true)?;
     Ok(outputs
         .into_iter()
         .zip(values.into_iter().map(|(_, v)| v))
         .collect())
+}
+fn output(row: &erp_sdk::Row, quantity: usize) -> Result<Output> {
+    Ok(Output {
+        key: row.try_get(0).map_err(db)?,
+        primary: row.try_get::<_, &str>(1).map_err(db)? == "primary",
+        quantity: row.try_get(quantity).map_err(db)?,
+        fixed: row.try_get(3).map_err(db)?,
+        percent: row.try_get(4).map_err(db)?,
+    })
+}
+
+/// The value of one more receipt while the order is open. Components are often issued in step
+/// with the output, so their cost is first projected to the planned quantity. A receipt never
+/// takes more than the order still has in work in progress.
+async fn interim_value(
+    tx: &mut Transaction,
+    order: i64,
+    material: i64,
+    book: i64,
+    wip: i64,
+    quantity: Decimal,
+    inc: Decimal,
+) -> Result<Decimal> {
+    let mut expected = conversion(tx, order, book).await?;
+    let mut left = expected;
+    let components = tx.query(COMPONENTS, &[&order, &book, &wip]).await?;
+    if components.is_empty() {
+        return Err(unissued());
+    }
+    for row in components {
+        if row.try_get::<_, Option<bool>>(3).map_err(db)? != Some(true) {
+            return Err(unissued());
+        }
+        let cost: Decimal = row.try_get(2).map_err(db)?;
+        left = left.checked_add(cost).ok_or_else(arithmetic)?;
+        expected = projected(
+            cost,
+            row.try_get(1).map_err(db)?,
+            row.try_get(0).map_err(db)?,
+            inc,
+        )?
+        .checked_add(expected)
+        .ok_or_else(arithmetic)?;
+    }
+    let mut outputs = Vec::new();
+    let mut kept = None;
+    for row in tx.query(RETAINED, &[&order, &book, &wip]).await? {
+        let item = output(&row, 2)?;
+        let value: Decimal = row.try_get(6).map_err(db)?;
+        left = left.checked_sub(value).ok_or_else(arithmetic)?;
+        if item.key == material {
+            kept = Some((item.quantity, row.try_get(5).map_err(db)?, value));
+        }
+        outputs.push(item);
+    }
+    let missing = || Error::validation("No financial output is defined for this stock movement.");
+    let (planned, before, value) = kept.ok_or_else(missing)?;
+    let (_, budget) = budgets(&outputs, expected, inc, false)?
+        .into_iter()
+        .find(|(key, _)| *key == material)
+        .ok_or_else(missing)?;
+    Ok(next_value(budget, planned, before, value, quantity, inc)?
+        .min(left)
+        .max(Decimal::ZERO))
+}
+fn projected(cost: Decimal, issued: Decimal, planned: Decimal, inc: Decimal) -> Result<Decimal> {
+    if issued > Decimal::ZERO && planned > issued {
+        share(cost, planned, issued, inc)
+    } else {
+        Ok(cost)
+    }
+}
+fn next_value(
+    budget: Decimal,
+    planned: Decimal,
+    before: Decimal,
+    value: Decimal,
+    quantity: Decimal,
+    inc: Decimal,
+) -> Result<Decimal> {
+    let after = before.checked_add(quantity).ok_or_else(arithmetic)?;
+    let earned = share(budget, after.max(Decimal::ZERO), planned, inc)?;
+    if before < Decimal::ZERO {
+        // Units received before the book started went to rework: they come back at the cost
+        // that the rework took out of stock.
+        return share(-value, quantity.min(-before), -before, inc)?
+            .checked_add(earned)
+            .ok_or_else(arithmetic);
+    }
+    earned.checked_sub(value).ok_or_else(arithmetic)
 }
 
 #[extend(Move, addon = "mrp_valuation")]
@@ -209,20 +319,9 @@ impl OrderMove {
                     .ok_or_else(arithmetic)?,
             ));
         }
-        let current = allocations(tx, order, book, wip, increment, false)
-            .await?
-            .into_iter()
-            .find(|(m, _)| m.key == material)
-            .ok_or_else(|| {
-                Error::validation("No financial output is defined for this stock movement.")
-            })?;
-        let prev:Decimal=tx.query("SELECT COALESCE(SUM(d.quantity),0) FROM mrp_event e JOIN stock_cost_distribution d ON d.move_id=e.move_id AND d.book_id=$2 AND d.event='production_receipt' WHERE e.material_id=$1",&[&material,&book]).await?[0].try_get(0).map_err(db)?;
-        let after = prev.checked_add(quantity).ok_or_else(arithmetic)?;
-        Ok(Some(
-            share(current.1, after, current.0.quantity, increment)?
-                .checked_sub(share(current.1, prev, current.0.quantity, increment)?)
-                .ok_or_else(arithmetic)?,
-        ))
+        interim_value(tx, order, material, book, wip, quantity, increment)
+            .await
+            .map(Some)
     }
 }
 
@@ -270,7 +369,7 @@ impl OrderCost {
         let material: i64 = row.try_get(1).map_err(db)?;
         let book: i64 = row.try_get(2).map_err(db)?;
         let wip: i64 = row.try_get(3).map_err(db)?;
-        let (m, total) = allocations(tx, order, book, wip, increment, true)
+        let (m, total) = allocations(tx, order, book, wip, increment)
             .await?
             .into_iter()
             .find(|(m, _)| m.key == material)
@@ -416,7 +515,7 @@ async fn settlement(r: &Records, tx: &mut Transaction, prepare: bool) -> Result<
         let pool = match pools.entry((book, wip)) {
             Entry::Occupied(v) => v.into_mut(),
             Entry::Vacant(v) => v.insert(
-                allocations(tx, oid, book, wip, inc, true)
+                allocations(tx, oid, book, wip, inc)
                     .await?
                     .into_iter()
                     .map(|(m, budget)| (m.key, (m.quantity, budget)))
@@ -509,6 +608,23 @@ mod tests {
             budgets(&items, 12.into(), 1.into(), false).unwrap(),
             vec![(1, 0.into()), (2, 12.into()), (3, 0.into())]
         );
+    }
+    #[test]
+    fn a_receipt_takes_the_cost_of_its_units_however_the_material_was_issued() {
+        let d = Decimal::from;
+        let value = |cost, issued, before, held, qty| {
+            let budget = projected(d(cost), d(issued), d(20), d(1)).unwrap();
+            next_value(budget, d(10), d(before), d(held), d(qty), d(1)).unwrap()
+        };
+        // Material for five units, then for all ten. More material than planned raises the cost.
+        assert_eq!(value(500, 10, 0, 0, 5), d(500));
+        assert_eq!(value(1000, 20, 5, 500, 5), d(500));
+        assert_eq!(value(1100, 22, 5, 500, 5), d(600));
+        // Two of ten units went back for repair at their cost of 200.
+        assert_eq!(value(1000, 20, 8, 800, 2), d(200));
+        // Three units from before the book left stock at 90. Two of them return, then the rest.
+        assert_eq!(value(0, 0, -3, -90, 2), d(60));
+        assert_eq!(value(500, 10, -1, -30, 6), d(530));
     }
     #[test]
     fn partial_outputs_share_rounding_by_cumulative_quantity() {

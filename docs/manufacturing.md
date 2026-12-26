@@ -10,6 +10,14 @@ Install the **Manufacturing Suite** (`manufacturing`) for planning, production, 
 4. Under **Operations → Manufacturing Orders**, select the revision, warehouse, locations, quantity and scheduled date. Release the order to generate its operations and material requirements. Each released order retains the requirements of its revision.
 5. On **Shop Floor**, start the assigned operation, record material consumption and output, and finish each operation. Specify the lot or serial for tracked materials. Post a correction against its original transaction to retain the audit trail. The manufacturing order links to the resulting inventory and cost records.
 
+## Cost an order
+
+These steps need inventory accounting with a **Work in progress** account on the posting book.
+
+While an order is open, each receipt takes the cost of its own units: the material cost at the planned quantity, divided over the planned output. It does not matter whether the material was issued at once or together with each batch. A receipt never takes more than the order still has in work in progress. Units that come back after rework or unbuild return at the cost with which they left.
+
+When production is finished, the settlement moves the remaining difference between the cost of the order and the value of its receipts, for example after a short close or extra material. An accountant uses **Prepare settlement** and submits the adjustments, and another Accounting Manager approves them. The order can then be closed.
+
 ## Plan supply
 
 Set the warehouse and date range in **Planning → Warehouse Plans**. Open **Forecast Products** and add supply rules for the products to plan. **Prepare Forecast Grid** creates missing weekly forecast cells. Running it again preserves values that planners have already entered. **Calculate Requirements** produces proposals for review. Use **Approve Supply** to create a manufacturing order or purchase order and **Open Supply** to inspect it. **Schedule Operations** uses the available shifts, capacity and downtime. Review its result under **Work Center Schedule**.
