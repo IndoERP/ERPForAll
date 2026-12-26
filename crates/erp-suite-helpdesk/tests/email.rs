@@ -6,12 +6,30 @@ use erp_fields::{Cell, RecId, Value};
 use erp_orm::{
     BeginOptions, Command, Context, OperationIdentity, RawVals, SUPERUSER_ID, Transaction, UserId,
 };
+use erp_sdk::prelude::Domain;
 use serde_json::json;
 
 async fn create(tx: &mut Transaction, model: &str, vals: RawVals) -> i64 {
     let model = tx.env().records(model).unwrap();
     let made = model.create(tx, vec![vals]).await.unwrap();
     made.int().unwrap()
+}
+
+/// The mail that the caller finds under "To review", oldest first.
+async fn waiting(tx: &mut Transaction) -> Vec<String> {
+    let held = Domain::from_json(&json!([["disposition", "=", "review"]])).unwrap();
+    let mail = tx.env().records("helpdesk.incoming").unwrap();
+    let mut ids = mail.search(tx, &held).await.unwrap().ids();
+    ids.sort_unstable();
+    let mut keys = Vec::new();
+    for id in ids {
+        let row = mail.browse([id]).unwrap();
+        match row.cell(tx, "delivery_key").await.unwrap() {
+            Cell::Str(key) => keys.push(key.to_string()),
+            other => unreachable!("{other:?}"),
+        }
+    }
+    keys
 }
 
 #[test]
@@ -397,6 +415,27 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             )
             .await
             .unwrap();
+        // The menu opens with the mail that waits, and a published message leaves it.
+        let screen = tx
+            .query(
+                "SELECT a.context::text,v.arch_db::text FROM ir_model_data d
+                 JOIN ir_act_window a ON a.id=d.res_id JOIN ir_ui_view v ON v.id=a.search_view_id
+                 WHERE d.module='helpdesk' AND d.name='incoming_mail'",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert!(
+            screen[0]
+                .get::<_, String>(0)
+                .contains("search_default_to_review")
+        );
+        assert!(
+            screen[0]
+                .get::<_, String>(1)
+                .contains("('disposition','=','review')")
+        );
+        assert_eq!(waiting(&mut tx).await, ["4/8", "4/9", "4/11"]);
         // Mail stays in the company that received it, also for a manager of both.
         let choose = |ticket: i64| RawVals::new().set_cell("ticket_id", Cell::Id(ticket));
         review.write(&mut tx, choose(foreign)).await.unwrap();
@@ -414,6 +453,7 @@ fn incoming_mail_is_scoped_deduplicated_and_threaded_to_its_recipient() {
             "SELECT FROM helpdesk_incoming WHERE id=$1 AND disposition='reviewed' AND ticket_id=$2",
             &[&pending, &ticket_id],
         ).await.unwrap().len(), 1);
+        assert_eq!(waiting(&mut tx).await, ["4/8", "4/11"]);
         // The file that waited with the message belongs to the published message now.
         let published = tx
             .query(

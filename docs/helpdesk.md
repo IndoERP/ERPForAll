@@ -203,13 +203,14 @@ and [Gmail IMAP OAuth](https://developers.google.com/workspace/gmail/imap/xoauth
 python3 integrations/helpdesk/mailbox_worker.py connect /private/support.toml
 ~~~
 
-**Incoming Mail** shows received messages, the ticket they created or updated, and the reason a
-message needs review. A ticket from a new email shows its agent the unverified sender address under
+**Helpdesk → Incoming Mail** opens with the messages that wait for a manager, and the reason each one
+needs review. Clear the filter to see all received messages and the ticket they created or updated. A ticket from a new email shows its agent the unverified sender address under
 **Reporter** until a contact is linked. Verify the reporter before linking a portal contact.
 Automatic routing of replies checks the reference to an outgoing notification and its recipient
 against the current reporter, also after the ticket moved to another team, and requires an aligned DMARC pass in the first
 Authentication-Results header from the configured trusted receiving MTA. Leave trusted_authserv_id
-unset when that boundary cannot be verified. Those replies go to the manager's review queue.
+unset when that boundary cannot be verified. Until it is set, every reply by email waits in
+**Incoming Mail** and does not reach its ticket by itself.
 After checking an ambiguous message, use **Review and Route** to publish it to a ticket, or to a new
 one made in the same dialog. The files that came with the message are published with it; the reason
 names them. A message takes up to four files and 384 KiB together. The reason also names every file
