@@ -134,6 +134,26 @@ async fn existing(tx: &mut Transaction, r: &Records) -> Result<Records> {
 }
 #[methods(Expense, addon = "sale_expense")]
 impl Rebilling {
+    /// The claimant can still add the project; after posting nobody can.
+    #[method(override)]
+    async fn action_submit(
+        this: &RecordSet<Expense>,
+        tx: &mut Transaction,
+        sup: Super,
+    ) -> Result<()> {
+        let r = this.as_records().ensure_one()?;
+        r.check_access(tx, Operation::Write).await?;
+        r.lock_for_update(tx, true).await?;
+        if r.cell(tx, "state").await? == Cell::Str("draft".into())
+            && r.cell(tx, "billable").await? == Cell::Bool(true)
+            && r.cell(tx, "project_id").await? == Cell::Null
+        {
+            return Err(Error::user(
+                "Choose the customer project, or clear Bill customer, before submitting.",
+            ));
+        }
+        sup.call(tx, r, ()).await
+    }
     #[method]
     #[rpc(effect=write)]
     async fn action_release_to_sales(
@@ -161,10 +181,15 @@ impl Rebilling {
         if !charge.is_empty() {
             return Ok(form("sale.expense.charge", charge.int()?));
         }
-        let project = r.related(tx, "project_id").await?;
+        // The accountant bills a project that only its followers may open.
+        let elevated = r.env().without_default_overrides().sudo(true);
+        let project = r
+            .with_env(elevated.clone())
+            .related(tx, "project_id")
+            .await?;
         if project.is_empty() {
             return Err(Error::user(
-                "Attach this expense to the customer's project before approval.",
+                "This expense has no customer project. Reverse it and enter a new claim with the project to bill the customer.",
             ));
         }
         let customer = project.related(tx, "partner_id").await?;
@@ -178,11 +203,7 @@ impl Rebilling {
             .set_cell("project_id", Cell::Id(project.int()?))
             .set_cell("customer_id", Cell::Id(customer.int()?))
             .set_cell("cost", r.cell(tx, "booked_cost").await?);
-        let target = r
-            .env()
-            .without_default_overrides()
-            .sudo(true)
-            .records("sale.expense.charge")?;
+        let target = elevated.records("sale.expense.charge")?;
         tx.extension::<Publishing>().0 = true;
         let created = target.create(tx, vec![vals]).await;
         tx.extension::<Publishing>().0 = false;
