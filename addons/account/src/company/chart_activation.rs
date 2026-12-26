@@ -728,7 +728,11 @@ impl CompanyChartTemplateAction {
                         continue;
                     }
                     account.id
-                } else if has_own_partner_account(tx, company_id, spec.account_type).await? {
+                } else if inherited.is_some()
+                    || has_own_partner_account(tx, company_id, spec.account_type).await?
+                {
+                    // Only the chart owner can add a new template account. A branch would
+                    // reserve its code for the whole tree without sharing the account.
                     continue;
                 } else {
                     let mut vals = RawVals::new();

@@ -425,6 +425,32 @@ async fn first_invoice() {
     let shared = "SELECT b.chart_template FROM res_company b JOIN res_company r ON r.id = b.parent_id \
          WHERE b.id = $1 AND b.currency_exchange_journal_id = r.currency_exchange_journal_id";
     assert_eq!(rows(&mut tx, shared, branch).await, ["id_sak"]);
+
+    // An installation upgraded from a chart without retained earnings. A branch
+    // activates first. The parent can still add the shared account and retry.
+    let retained: i64 = tx
+        .query(
+            "SELECT account_id::int8 FROM account_account_code WHERE company_id=$1 AND code='321000'",
+            &[&id],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    env.records("account.account")
+        .unwrap()
+        .browse([retained])
+        .unwrap()
+        .unlink(&mut tx)
+        .await
+        .unwrap();
+    assert_eq!(codes(&mut tx, id, "equity").await, ["311000"]);
+    for owner in [branch, id, id, branch] {
+        companies.browse([owner]).unwrap().call::<_, ()>(&mut tx, ACTIVATE, ()).await.unwrap();
+        assert!(codes(&mut tx, branch, "%").await.is_empty());
+    }
+    assert_eq!(codes(&mut tx, id, "%").await, accounts);
+    assert_eq!(rows(&mut tx, JOURNALS, id).await, journals);
+    assert_eq!(rows(&mut tx, ITEMS, move_id).await, ["112100 1000000 0", "411000 0 1000000"]);
     tx.rollback().await.unwrap();
 }
 

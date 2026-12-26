@@ -52,7 +52,7 @@ Jika faktur ditolak karena terdapat beberapa akun piutang atau utang, arsipkan a
 3. Aktifkan **Allow Reconciliation** pada akun piutang, utang, serta akun kliring pembayaran/penerimaan agar pembayaran dan nota kredit dapat direkonsiliasi terhadap item terbuka.
 4. Klik **New** untuk menambah akun baru, tentukan kode, tipe akun, mata uang (opsional), serta **Account Tags** untuk klasifikasi pajak atau arus kas.
 
-Bagan akun baru mencakup **Retained Earnings** (302000) atau **Laba Ditahan** (321000). Perusahaan yang sudah berjalan dapat mempertahankan akun sendiri atau membuat akun ekuitas terpisah untuk laba ditahan. Untuk konsolidasi, petakan modal saham dan laba ditahan secara terpisah.
+Bagan akun baru mencakup **Retained Earnings** (302000) atau **Laba Ditahan** (321000). Perusahaan yang sudah berjalan dapat mempertahankan akun sendiri atau membuat akun ekuitas terpisah untuk laba ditahan. Untuk menambahkan akun templat yang belum ada setelah pemutakhiran, aktifkan kembali templat yang sama di perusahaan pemilik bagan akun. Cabang menggunakan akun tersebut bersama. Untuk konsolidasi, petakan modal saham dan laba ditahan secara terpisah.
 
 ![Bagan Akun mendefinisikan setiap akun buku besar, klasifikasi tipe akun, serta pengaturan rekonsiliasi.](../../../assets/user-manual/accounting/chart-of-accounts.webp)
 
