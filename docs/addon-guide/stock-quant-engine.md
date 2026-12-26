@@ -385,7 +385,9 @@ before writing a valuation. The stock hook itself supplies physical evidence onl
 ## Returns from completed stock transfers
 
 `stock.picking.action_return` creates a draft and returns its form action. It starts at the
-completed transfer's destination. An incoming return operation uses its configured destination.
+completed transfer's destination. A supplier receipt whose warehouse steps have all finished
+uses the final storage destination as the source, keeping the original receipt as the return
+reference. An incoming return operation uses its configured destination.
 Other return operations use the original source. Each completed original move supplies the
 product and unit for a linked draft movement. `action_return_all` rounds the remaining demand
 through the original unit's normal rounding method. `action_clear_return` resets the open

@@ -125,7 +125,18 @@ async fn create_reversal(
         .query(
             "SELECT p.state, p.company_id, p.location_dest_id,
                 CASE WHEN t.code='incoming' THEN t.default_location_dest_id ELSE p.location_id END,
-                p.partner_id, p.owner_id, p.name, p.show_return
+                p.partner_id, p.owner_id, p.name, p.show_return,
+                (SELECT stage.picking_id
+                   FROM stock_warehouse_transfer_stage entrance
+                   JOIN stock_warehouse_transfer_stage stage ON stage.root_id=entrance.root_id AND stage.step>1
+                   JOIN stock_location origin ON origin.id=p.location_id AND origin.usage='supplier'
+                  WHERE entrance.picking_id=p.id AND entrance.step=1
+                    AND NOT EXISTS (
+                        SELECT 1 FROM stock_warehouse_transfer_stage part
+                        JOIN stock_picking transfer ON transfer.id=part.picking_id
+                        WHERE part.root_id=entrance.root_id
+                          AND (transfer.state IS DISTINCT FROM 'done' OR transfer.company_id<>p.company_id))
+                  ORDER BY stage.step DESC,stage.picking_id DESC LIMIT 1)
            FROM stock_picking p
            JOIN stock_picking_type t ON t.id=$2
                 AND t.company_id=p.company_id AND t.active
@@ -149,7 +160,16 @@ async fn create_reversal(
         ));
     }
     let company: i64 = header.try_get(1).map_err(decode)?;
-    let from: i64 = header.try_get(2).map_err(decode)?;
+    // The receipt still identifies the vendor and the quantities to reverse. Once
+    // put-away is complete, use the end of its route for the physical withdrawal.
+    let stored: Option<i64> = header.try_get(8).map_err(decode)?;
+    let from: i64 = if let Some(id) = stored {
+        let stored = records.browse([id])?;
+        check_read(&stored, tx, &["location_dest_id", "state"]).await?;
+        stored.related(tx, "location_dest_id").await?.int()?
+    } else {
+        header.try_get(2).map_err(decode)?
+    };
     let to: Option<i64> = header.try_get(3).map_err(decode)?;
     let to =
         to.ok_or_else(|| Error::validation("The return operation needs a destination location."))?;

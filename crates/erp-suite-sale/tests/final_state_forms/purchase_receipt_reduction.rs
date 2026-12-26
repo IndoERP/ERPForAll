@@ -1253,3 +1253,41 @@ fn cancelling_after_the_last_return_preserves_receipts_and_closes_open_backorder
         db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn a_supplier_return_after_put_away_takes_stock_from_storage() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        two_steps(&orm, &fx).await;
+        let mut tx = orm.begin_with(buyer, Context::new().with_company_id(fx.company)).await.unwrap();
+        let (line, receipt) = confirm_order(&mut tx, &fx, 10).await;
+        receive(&mut tx, &receipt, 10).await;
+        let put_away: i64 = tx.query(
+            "SELECT picking_id FROM stock_warehouse_transfer_stage WHERE root_id=$1 AND step=2",
+            &[&receipt.int().unwrap()],
+        ).await.unwrap()[0].get(0);
+        let put_away = receipt.browse([put_away]).unwrap();
+        finish(&mut tx, &put_away).await;
+        let (returned, moves) = reverse(&mut tx, &receipt, "action_return").await;
+        assert_eq!(
+            returned.cell(&mut tx, "location_id").await.unwrap(),
+            put_away.cell(&mut tx, "location_dest_id").await.unwrap()
+        );
+        set_demand(&mut tx, &moves[0], 1).await;
+        finish(&mut tx, &returned).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(9.into()));
+        let stock = &tx.query(
+            "SELECT COALESCE(sum(q.quantity) FILTER (WHERE q.location_id=w.wh_input_stock_loc_id),0)::int8,
+                    COALESCE(sum(q.quantity) FILTER (WHERE q.location_id=w.lot_stock_id),0)::int8
+             FROM stock_warehouse w JOIN stock_quant q ON q.company_id=w.company_id
+             WHERE w.company_id=$1 AND q.product_id=$2",
+            &[&fx.company, &fx.bolt],
+        ).await.unwrap()[0];
+        assert_eq!((stock.get::<_, i64>(0), stock.get::<_, i64>(1)), (0, 9));
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}
