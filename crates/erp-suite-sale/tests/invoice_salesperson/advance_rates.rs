@@ -700,7 +700,7 @@ fn a_purchase_order_without_known_sources_stays_one_pool() {
 }
 
 /// An account for the tax alone.
-async fn tax_account(f: &Fixture, tx: &mut Transaction, code: &str) -> i64 {
+pub(super) async fn tax_account(f: &Fixture, tx: &mut Transaction, code: &str) -> i64 {
     create(
         tx,
         f.company,

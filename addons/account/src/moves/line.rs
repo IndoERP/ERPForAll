@@ -376,7 +376,7 @@ pub struct AccountMoveLine {
     /// Discount in percent of the unit price.
     #[field(float, digits = "Discount", default = 0, string = "Discount (%)")]
     pub discount: Decimal,
-    /// Taxes applied to an invoice line.
+    /// Taxes applied to an invoice line. An archived tax stays on the lines that have it.
     #[field(
         many2many,
         comodel = "account.tax",
@@ -384,6 +384,8 @@ pub struct AccountMoveLine {
         column1 = "account_move_line_id",
         column2 = "account_tax_id",
         check_company = true,
+        context = [("active_test", false)],
+        ondelete = "restrict",
         string = "Taxes"
     )]
     pub tax_ids: Vec<RecId>,

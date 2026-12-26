@@ -45,7 +45,7 @@ Assign accounting roles under **Settings → Users & Companies → Users**:
 Configure daily posting rules under **Accounting → More → Configuration**:
 
 * **Journals**: Maintain separate journals for **Sales** (Customer Invoices), **Purchases** (Vendor Bills), **Bank**, **Cash**, and **Miscellaneous** (manual accruals, depreciation, closing entries). Each journal defines its default debit/credit accounts, sequence prefix, and optional dedicated credit-note sequence.
-* **Taxes & Tax Groups**: Define sales and purchase taxes (percentage or fixed, price-included or price-excluded) together with tax repartition lines and tax accounts.
+* **Taxes & Tax Groups**: Define sales and purchase taxes (percentage or fixed, price-included or price-excluded) together with tax repartition lines and tax accounts. When a rate changes, open the tax, choose **Duplicate**, give the copy its new name and **Amount**, and clear **Active** on the old tax. Orders, drafts and invoices that already have the old tax keep it, and their credit notes repeat it.
 * **Fiscal Positions**: Map default domestic taxes and accounts to export, tax-exempt, or regional equivalents automatically based on the customer or vendor's fiscal position or country.
 * **Payment Terms**: Configure due-date schedules such as *Immediate Payment*, *15 Days*, *30 Days*, *End of Following Month*, or split installments (for example, 30% upfront and 70% within 30 days).
 

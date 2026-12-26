@@ -374,7 +374,6 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
         "quantity",
         "price_unit",
         "discount",
-        "tax_ids",
         "tax_repartition_line_id",
         "analytic_account_id",
         "analytic_distribution",
@@ -390,6 +389,8 @@ async fn load_lines(tx: &mut Transaction, env: &Env, invoices: &[Invoice]) -> Re
     ] {
         columns.insert(field, found.cells(tx, field).await?);
     }
+    // Every linked tax: one the user may not read is refused by `load_taxes`, never left out.
+    columns.insert("tax_ids", found.sudo(true).cells(tx, "tax_ids").await?);
     let cell = |field: &str, i: usize| -> Result<&Cell> {
         columns
             .get(field)

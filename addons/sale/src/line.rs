@@ -282,6 +282,7 @@ pub struct SaleOrderLine {
     #[field(float, digits = "Discount", default = 0, string = "Discount (%)")]
     pub discount: Decimal,
     /// The taxes; the product's sales taxes mapped by the order's fiscal position when not given.
+    /// An archived tax stays on the lines that have it.
     #[field(
         many2many,
         comodel = "account.tax",
@@ -289,6 +290,8 @@ pub struct SaleOrderLine {
         column1 = "sale_order_line_id",
         column2 = "account_tax_id",
         check_company = true,
+        context = [("active_test", false)],
+        ondelete = "restrict",
         string = "Taxes"
     )]
     pub tax_ids: Vec<RecId>,

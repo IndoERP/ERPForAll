@@ -26,6 +26,8 @@ mod advances;
 mod credit_limits;
 #[path = "invoice_salesperson/credit_races.rs"]
 mod credit_races;
+#[path = "invoice_salesperson/tax_changes.rs"]
+mod tax_changes;
 
 fn system_for_pool(pool: erp_testkit::deadpool_postgres::Pool) -> ModuleSystem {
     build_system(pool, false)

@@ -29,7 +29,7 @@ Company fiscal country and the price-inclusion default are fields on the company
 
 No standalone taxes or groups are installed: chart/localization packs supply jurisdiction-specific definitions. Create a matching tax group before a tax when no chart has been loaded. Reference data is described in `odoo/addons/account/data/template/account.tax-generic_coa.csv` and `account.tax.group-generic_coa.csv`; these reference records are not copied into the addon.
 
-The used probe is an overridable model method. A referencing addon must extend it before introducing a relation that makes a tax used. The delete guard calls it and advises archiving a used definition. The foundation has no move or reconciliation references, so real usage detection remains incomplete until the journal-item and reconciliation integrations extend it.
+The used probe is an overridable model method. A referencing addon must extend it before introducing a relation that makes a tax used. The delete guard calls it and advises archiving a used definition. The three `tax_ids` relations also restrict the deletion in the database, and they read archived taxes, so an archived tax stays on every order, draft and posted entry that has it. Give a new relation to `account.tax` on a document line the same two attributes: `context = [("active_test", false)]` and `ondelete = "restrict"`.
 
 For a new rate, copy the tax, change the copy and archive the old one. `copy` repeats the distribution and gives the copy a name of its own, such as `VAT 11% (copy)`; it does not copy the taxes that the original replaces.
 
