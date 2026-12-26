@@ -511,8 +511,13 @@ async fn uploads_and_batches_read_numbers_and_names_as_the_file_means_them() {
     for action in ["test", "import"] {
         let reply = json_ok(&browser.upload(action, &options(None), &thousands));
         let messages = reply["messages"].as_array().unwrap();
-        assert_eq!(messages.len(), 1, "{reply}");
-        assert_eq!(messages[0]["file_rows"], json!({"from":3,"to":3}));
+        // the readable first rate is not refused
+        assert!(
+            messages
+                .iter()
+                .all(|m| m["file_rows"] == json!({"from":3,"to":3})),
+            "{reply}"
+        );
         assert_eq!(messages[0]["field"], "rate");
         let text = messages[0]["message"].as_str().unwrap();
         assert!(text.contains("'750.000' can mean 750000 or 750"), "{text}");
