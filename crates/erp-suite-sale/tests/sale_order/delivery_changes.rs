@@ -403,6 +403,81 @@ fn raising_a_finished_delivery_sends_only_the_missing_units() {
     });
 }
 
+/// Stock balances lock in product order. A save that reserves a later product first leaves the
+/// earlier one unreserved until the next Check Availability, and it is not refused.
+#[test]
+fn one_save_reserves_what_it_can_and_keeps_the_demand_of_the_rest() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = sale.inventory().await;
+        let table = product(&mut tx, "Later table", "consu").await;
+        tx.commit().await.unwrap();
+        drop(tx);
+        assert!(table > sale.goods);
+        let mut tx = sale.sales().await;
+        let line = tx
+            .env()
+            .records("sale.order.line")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("order_id", Cell::Id(sale.order))
+                        .set_cell("product_id", Cell::Id(table))
+                        .set_cell("product_uom_qty", units(2)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        tx.commit().await.unwrap();
+        drop(tx);
+        sale.stock(sale.goods, 10).await;
+        sale.stock(table, 10).await;
+        sale.ship(sale.deliveries().await[0]).await;
+
+        // The table's open transfer grows and reserves; then the goods get a transfer.
+        let mut tx = sale.sales().await;
+        let order = sale.record(&tx, "sale.order", sale.order);
+        let raise = |line: i64, quantity: i64| {
+            Command::update(
+                id(line),
+                RawVals::new().set_cell("product_uom_qty", units(quantity)),
+            )
+        };
+        write(
+            &mut tx,
+            &order,
+            RawVals::new().set_commands("order_line", [raise(sale.line, 5), raise(line, 4)]),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        drop(tx);
+        let deliveries = sale.deliveries().await;
+        assert_eq!(deliveries.len(), 3);
+        assert_eq!(open(&sale.moves(sale.line).await), [Decimal::from(2)]);
+        assert_eq!(open(&sale.moves(line).await), [Decimal::from(4)]);
+        let mut tx = sale.inventory().await;
+        let reserved: Vec<Decimal> = tx
+            .query(
+                "SELECT quantity FROM stock_move WHERE picking_id=ANY($1) ORDER BY picking_id",
+                &[&vec![deliveries[1], deliveries[2]]],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        assert_eq!(reserved, [Decimal::from(4), Decimal::ZERO]);
+        drop(tx);
+        sale.ship(deliveries[2]).await;
+        assert_eq!(sale.delivered(sale.line).await, units(5));
+        sale.finish().await;
+    });
+}
+
 #[test]
 fn a_cancelled_delivery_is_replaced_from_the_order() {
     run(async {
