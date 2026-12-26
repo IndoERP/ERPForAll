@@ -3,7 +3,7 @@
 //! take them.
 use super::{
     ARCHIVE_PDF, ORIGINAL_PDF, Outside, REFUSED_PDF, caller, image, json, prepare_bridge_request,
-    stage_pdf, upload_counts,
+    relation_views::views, stage_pdf, upload_counts,
 };
 use erp_addon_base::attachments::Uploader;
 use erp_addon_sign::recipient::{PublicAction, PublicReply, execute, issuer};
@@ -1114,6 +1114,33 @@ pub(super) async fn a_colleague_takes_a_request_over(office: &Office<'_>) {
         .await
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Access);
+    // The administrator has the button on the request, and its dialog opens.
+    let mut tx = office.begin(office.admin, &company).await;
+    let record = Office::request(&tx, request);
+    let shows = |form: &Value, kind: &str, name: &str| {
+        let nodes = form["views"][0]["nodes"].as_array().unwrap();
+        nodes.iter().any(|node| {
+            node["kind"] == kind && (node["name"] == name || node["field"]["name"] == name)
+        })
+    };
+    let form = views(&mut tx, &record, &["form"]).await;
+    assert!(shows(&form, "button", "action_change_sender"));
+    let action: Cellular = record
+        .call(&mut tx, "action_change_sender", ())
+        .await
+        .unwrap();
+    let Cellular::Json(action) = action else {
+        panic!("expected the dialog")
+    };
+    let wizards = tx
+        .env()
+        .records(action["res_model"].as_str().unwrap())
+        .unwrap();
+    let dialog = views(&mut tx, &wizards, &["form"]).await;
+    assert!(shows(&dialog, "field", "sender_id"));
+    assert!(shows(&dialog, "button", "action_apply"));
+    tx.rollback().await.unwrap();
+    drop(tx);
     employ(false).await;
     assert!(
         office

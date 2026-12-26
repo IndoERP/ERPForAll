@@ -102,10 +102,9 @@
     <field name="model">sign.sender.change</field>
     <field name="arch" type="xml">
       <form string="Change Sender" record_mode="record">
-        <p>The links of the signers go on working with the rights of the new sender.</p>
         <group>
           <field name="request_id" readonly="1"/>
-          <field name="sender_id" string="New sender" domain="[('active', '=', True), ('share', '=', False), ('company_ids', 'in', [company_id])]" options="{'no_create': True}"/>
+          <field name="sender_id" string="New sender" domain="[('active', '=', True), ('share', '=', False), ('company_ids', 'in', [company_id])]" options="{'no_create': True}" help="The links of the signers go on working with the rights of the new sender."/>
           <field name="company_id" invisible="1"/>
         </group>
         <footer>
