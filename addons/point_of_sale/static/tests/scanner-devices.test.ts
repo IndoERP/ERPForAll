@@ -121,11 +121,17 @@ describe("Receipt rendering & Device bridge print semantics", () => {
     try {
       expect((await bridgeAndroid.submitPrint(origJob)).status).toBe("handed_off");
       expect(document.querySelector(".pos-print-root")).not.toBeNull();
-      expect((await bridgeAndroid.submitPrint({ ...origJob, job_id: "other" })).status).toBe("failed_before_send");
+      // The slip of a second station waits for the open dialog instead of failing.
+      const next = bridgeAndroid.submitPrint({ ...origJob, job_id: "other" });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(dialog).toHaveBeenCalledOnce();
+      window.dispatchEvent(new Event("afterprint"));
+      expect((await next).status).toBe("handed_off");
+      expect(dialog).toHaveBeenCalledTimes(2);
       window.dispatchEvent(new Event("afterprint"));
       expect(document.querySelector(".pos-print-root")).toBeNull();
       expect((await bridgeAndroid.submitPrint(origJob)).status).toBe("handed_off");
-      expect(dialog).toHaveBeenCalledOnce();
+      expect(dialog).toHaveBeenCalledTimes(2);
     } finally {
       dialog.mockRestore();
       bridgeAndroid.dispose();

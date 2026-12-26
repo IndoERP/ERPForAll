@@ -489,7 +489,7 @@ const bar: [number, string] = [2, "Bar Minuman"];
 const rice: [number, string] = [47, "Nasi Goreng"];
 const noodles: [number, string] = [48, "Mie Goreng"];
 
-test("The kitchen sees the table and the remaining portions of every ticket and hears the first order", async () => {
+test("The kitchen sees the table and the remaining portions of every ticket, hears the first order and prints copies", async () => {
   const room = await diningRoom();
   room.check(40, "Meja 01", [10, "Meja 01"]);
   room.check(41, "Pak Budi", [11, "Meja 02"]);
@@ -514,6 +514,70 @@ test("The kitchen sees the table and the remaining portions of every ticket and 
   expect(first!.querySelector(".pos-kds-item")?.textContent).toBe("2 × Nasi Goreng");
   expect(first!.textContent).toContain("Cancelled: 1");
 
+  await room.press("Print slip", first!);
+  const slip = room.bridge.executedJobs[0]!;
+  expect(slip).toMatchObject({
+    printer_id: "kitchen-main", copy_status: "duplicate",
+    kitchenTicket: { kind: "copy", tableLabel: "Meja 01", items: [{ name: "Nasi Goreng", qty: "2", note: "Pedas" }] },
+  });
+  const minutes = (clock: string) => Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5));
+  const jakarta = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(11);
+  const late = Math.abs(minutes(jakarta) - minutes(slip.kitchenTicket!.timestamp));
+  expect(Math.min(late, 1440 - late)).toBeLessThanOrEqual(1);
+  room.handle!.dispose();
+});
+
+test("A failed kitchen slip can be printed again, and cancelled portions print too", async () => {
+  const room = await diningRoom({
+    "pos.restaurant.check/send_course_v1": () => {
+      room.lines.forEach((line, i) => room.ticket(701 + i, line));
+      room.checks[0]!["revision"] = 2;
+      return { revision: 2, ticket_ids: [701, 702] };
+    },
+    "pos.restaurant.check/change_quantity_v1": body => {
+      expect(body).toMatchObject({ line_id: 411, qty: "1" });
+      room.lines[0]!["qty"] = "1";
+      room.tickets[0]!["cancelled_qty"] = "1";
+      room.checks[0]!["revision"] = 3;
+      return 3;
+    },
+    "pos.restaurant.check/cancel_check_v1": () => {
+      for (const ticket of room.tickets) Object.assign(ticket, { cancelled_qty: ticket["qty"], state: "cancelled" });
+      Object.assign(room.checks[0]!, { state: "cancelled", revision: 4 });
+      return 4;
+    },
+  });
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "2");
+  room.line(412, [40, "Meja 01"], noodles, bar, "2");
+  await room.start();
+  await room.press("Meja 01");
+
+  room.bridge.setPrinterStatus("kitchen-bar", { paperStatus: "out" });
+  await room.press("Send Course 1");
+  expect(room.bridge.executedJobs.map(job => job.printer_id)).toEqual(["kitchen-main"]);
+  expect(room.host.textContent).toContain("Slip #702 for Bar Minuman did not print: Printer paper is out.");
+  expect(room.handle!.edits!.dirty()).toBe(true);
+  room.bridge.setPrinterStatus("kitchen-bar", { paperStatus: "ok" });
+  await room.press("Print again");
+  expect(room.bridge.executedJobs.at(-1)).toMatchObject({
+    printer_id: "kitchen-bar", copy_status: "original", kitchenTicket: { items: [{ name: "Mie Goreng", qty: "2" }] },
+  });
+  expect(room.host.textContent).not.toContain("did not print");
+
+  await room.press("−");
+  expect(room.bridge.executedJobs).toHaveLength(3);
+  expect(room.bridge.executedJobs[2]).toMatchObject({
+    printer_id: "kitchen-main", kitchenTicket: { kind: "cancel", items: [{ name: "Nasi Goreng", qty: "1" }] },
+  });
+
+  await room.press("Table Tools");
+  await room.press("Cancel Check");
+  await room.press("Confirm Cancel?");
+  expect(room.bridge.executedJobs.slice(3).map(job => job.kitchenTicket)).toMatchObject([
+    { kind: "cancel", stationName: "Dapur Utama", items: [{ qty: "1" }] },
+    { kind: "cancel", stationName: "Bar Minuman", items: [{ qty: "2" }] },
+  ]);
   room.handle!.dispose();
 });
 

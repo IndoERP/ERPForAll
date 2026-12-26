@@ -314,6 +314,8 @@ export function renderReceiptElement(doc: ReceiptDocument, widthMm: PaperWidthMm
 }
 
 export interface KitchenTicketDocument {
+  /** A slip that does not order new food: a second copy, or portions the kitchen must not cook. */
+  readonly kind?: "copy" | "cancel";
   readonly stationName: string;
   readonly tableLabel: string;
   readonly checkName: string;
@@ -328,6 +330,7 @@ export function renderKitchenTicketElement(doc: KitchenTicketDocument, widthMm: 
   paper.setAttribute("data-paper-width", String(widthMm));
   paper.append(
     el("div", doc.stationName.toUpperCase(), "pos-receipt-banner"),
+    ...(doc.kind ? [el("div", doc.kind === "copy" ? t("DUPLICATE") : t("CANCELLED"), "pos-receipt-banner pos-receipt-duplicate")] : []),
     el("div", `${doc.tableLabel} · ${doc.checkName}`, "pos-receipt-no"),
     el("div", `${t("Course {n}", { n: doc.course })} · #${doc.ticketId} · ${doc.timestamp}`, "pos-receipt-meta"),
   );

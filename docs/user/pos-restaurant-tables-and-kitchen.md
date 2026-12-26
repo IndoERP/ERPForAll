@@ -70,6 +70,8 @@ A shift cannot close while it has open checks or paid checks that are not served
 1. When staff submit or update items on a table or takeaway check, ERPForAll generates structured **Kitchen Tickets** routed to the configured **Preparation Stations**.
 2. Click **Kitchen Display** in the Restaurant & Kitchen header (with its live active-ticket counter badge) or open **Point of Sale → More → Restaurant → Kitchen Tickets** to view incoming orders. Each ticket names its table or takeaway check and shows the portions that are still wanted. With **Sound alerts** on, every new order rings, the first one of the day included.
 3. Kitchen and bar teams track preparation progress per ticket and mark items ready so front-of-house staff know immediately when dishes or drinks can be served.
+4. **Send Course** also prints one slip per station. A slip that does not come out stays on screen for this device: choose **Print again**, print it on another printer, or **Dismiss** it. **Print slip** on a ticket prints a copy marked as a duplicate.
+5. Lower a quantity that was already sent, or cancel the check, and each station gets a slip marked **CANCELLED** with the portions it must not cook.
 
 <a id="split-bills-and-settlement"></a>
 ## Splitting Bills and Settling at the Register
