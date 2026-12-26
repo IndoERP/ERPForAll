@@ -603,3 +603,30 @@ pub struct Redeem {
     )]
     pub quantity: i32,
 }
+
+#[model(
+    name = "membership.settlement.post",
+    description = "Post Settlements",
+    kind = "transient",
+    company_access = direct(field = "company_id", branch = "exact", empty = "deny"),
+    transient_max_age_seconds = 1800
+)]
+pub struct PostSettlements {
+    #[field(
+        many2one,
+        string = "Operating Company",
+        comodel = "res.company",
+        required = true,
+        ondelete = "cascade"
+    )]
+    pub company_id: Option<RecId>,
+    #[field(
+        many2one,
+        string = "Program (empty = all)",
+        comodel = "membership.program",
+        ondelete = "cascade"
+    )]
+    pub program_id: Option<RecId>,
+    #[field(date, string = "Settlements Up To", required = true)]
+    pub date_to: Option<Date>,
+}

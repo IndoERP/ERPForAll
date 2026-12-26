@@ -275,6 +275,148 @@ fn a_sale_is_returned_after_the_card_the_program_or_the_store_left() {
     });
 }
 
+#[test]
+fn a_manager_posts_all_pending_settlements_of_a_store_together() {
+    run(|| async {
+        let (db, orm) = support::demo().await;
+        let application = support::application(&db, &orm).await;
+        let card_id = support::xid(&db, "membership", "demo_card").await;
+        let operator = support::xid(&db, "membership", "demo_operator").await;
+        let store = support::xid(&db, "membership", "demo_participant").await;
+        let currency = support::xid(&db, "base", "IDR").await;
+        let person = support::xid(&db, "point_of_sale", "demo_cashier_partner").await;
+        let user = UserId::new(person).unwrap();
+        let day = |year: i32| Date::from_ymd(year, 6, 30).unwrap();
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        for (at, reference, year) in [
+            (store, "S-1", 2026),
+            (store, "S-2", 2026),
+            (store, "S-later", 2090),
+            (operator, "O-1", 2026),
+        ] {
+            let env = company(&tx, at);
+            record(&env, "membership.card", card_id)
+                .call::<_, i64>(
+                    &mut tx,
+                    "_pos_earn_v1",
+                    (reference.to_owned(), Decimal::from(50_000), currency),
+                )
+                .await
+                .unwrap();
+            named(&mut tx, &env, "membership.settlement", reference)
+                .await
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("date", Cell::Date(day(year))),
+                )
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        let manager = ("membership", "group_member_manager");
+        let finance = ("account", "group_account_manager");
+        for groups in [vec![manager], vec![manager, finance]] {
+            roles(&db, &orm, person, &groups, &[store, operator]).await;
+            let mut tx = application.begin(user).await.unwrap();
+            let env = company(&tx, store);
+            let dialog = env
+                .records("membership.settlement.post")
+                .unwrap()
+                .create(&mut tx, vec![RawVals::new()])
+                .await
+                .unwrap();
+            assert_eq!(
+                dialog.cell(&mut tx, "company_id").await.unwrap(),
+                Cell::Id(store)
+            );
+            dialog
+                .write(
+                    &mut tx,
+                    RawVals::new().set_cell("date_to", Cell::Date(day(2026))),
+                )
+                .await
+                .unwrap();
+            let first = dialog
+                .call::<_, Value>(&mut tx, "action_post_pending", ())
+                .await;
+            if groups.len() == 1 {
+                assert_eq!(first.unwrap_err().kind(), ErrorKind::Access);
+                tx.rollback().await.unwrap();
+                continue;
+            }
+            let Value::Json(first) = first.unwrap() else {
+                panic!("missing message")
+            };
+            assert!(
+                first["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Posted: 2."),
+                "{first}"
+            );
+            opens(&mut tx, &env, "membership.settlement.post").await;
+            tx.commit().await.unwrap();
+            drop(tx);
+
+            let count = async || -> i64 {
+                db.client()
+                    .await
+                    .unwrap()
+                    .query_one("SELECT count(*) FROM account_move", &[])
+                    .await
+                    .unwrap()
+                    .get(0)
+            };
+            let entries = count().await;
+            let mut tx = application.begin(user).await.unwrap();
+            let again: Value = record(
+                &company(&tx, store),
+                "membership.settlement.post",
+                dialog.int().unwrap(),
+            )
+            .call(&mut tx, "action_post_pending", ())
+            .await
+            .unwrap();
+            let Value::Json(again) = again else {
+                panic!("missing message")
+            };
+            assert!(
+                again["params"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("Posted: 0."),
+                "{again}"
+            );
+            tx.commit().await.unwrap();
+            assert_eq!(count().await, entries);
+        }
+
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        for (at, reference, posted) in [
+            (store, "S-1", true),
+            (store, "S-2", true),
+            (store, "S-later", false),
+            (operator, "O-1", false),
+        ] {
+            let env = company(&tx, at);
+            let claim = named(&mut tx, &env, "membership.settlement", reference).await;
+            for side in ["participant_move_id", "operator_move_id"] {
+                let entry = claim.related(&mut tx, side).await.unwrap();
+                assert_eq!(!entry.is_empty(), posted, "{reference} {side}");
+                if posted {
+                    assert_eq!(
+                        entry.cell(&mut tx, "state").await.unwrap(),
+                        Cell::Str("posted".into())
+                    );
+                }
+            }
+        }
+        tx.rollback().await.unwrap();
+    });
+}
 
 async fn scenario() {
     let (db, orm) = support::demo().await;
