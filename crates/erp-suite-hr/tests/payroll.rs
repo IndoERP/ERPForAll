@@ -393,10 +393,35 @@ async fn check() {
     );
     verify_rule_versions(&mut tx, company, &structure, &rule, &employee).await;
     verify_nonbank_approval(&mut tx, company, &structure, &employee).await;
-    payroll_people::check(&mut tx, idr).await;
+    if sealed {
+        // the adjustment of the vault job pays an input, posted like the salary
+        let april = |day| Cell::Date(Date::from_ymd(2026, 4, day).unwrap());
+        let supplement = create(
+            &mut tx,
+            "hr.salary.rule",
+            named("Supplement", company)
+                .set_cell("structure_id", Cell::Id(structure.int().unwrap()))
+                .set_cell("code", Cell::Str("SUPPLEMENT".into()))
+                .set_cell("kind", Cell::Str("input".into()))
+                .set_cell("effective_from", april(1))
+                .set_cell("effective_to", april(30)),
+        )
+        .await;
+        create(
+            &mut tx,
+            "hr.payroll.account.map",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(company))
+                .set_cell("rule_id", Cell::Id(supplement.int().unwrap()))
+                .set_cell("debit_id", Cell::Id(ids[0]))
+                .set_cell("credit_id", Cell::Id(ids[1])),
+        )
+        .await;
+    }
     tx.commit().await.unwrap();
     drop(tx);
     drop(client);
+    payroll_people::check(&orm, idr).await;
     if sealed {
         payroll_vault::check(&db, &orm, company).await;
     }

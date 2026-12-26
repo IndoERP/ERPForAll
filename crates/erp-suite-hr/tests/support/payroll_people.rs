@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Who a batch pays, and how much, in a rupiah company with ordinary wage and input rules.
 use super::{Records, create, named};
-use erp_fields::{Cell, Date, Decimal, Error, Value};
-use erp_orm::{RawVals, Transaction};
+use erp_fields::{Cell, Date, Decimal, Value};
+use erp_orm::{Context, Orm, RawVals, SUPERUSER_ID, Transaction};
 use erp_sdk::prelude::Domain;
 
 fn day(month: u32, day: u32) -> Date {
@@ -164,45 +164,47 @@ async fn generate(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, String
 }
 
 /// Everything here happens in a company of its own and is rolled back.
-pub async fn check(tx: &mut Transaction, currency: i64) {
-    let undone = tx
-        .savepoint(async |tx| {
-            let company = create(
-                tx,
-                "res.company",
-                RawVals::new()
-                    .set_cell("name", Cell::Str("Payroll office".into()))
-                    .set_cell("currency_id", Cell::Id(currency)),
-            )
-            .await
-            .int()?;
-            let structure = create(tx, "hr.payroll.structure", named("Monthly", company))
-                .await
-                .int()?;
-            for (code, kind) in [("BASIC", "wage"), ("CORRECTION", "input")] {
-                rule(tx, company, structure, code, kind, RawVals::new()).await;
-            }
-            let office = Office { company, structure };
-            let leaver = office.person(tx, "June leaver").await;
-            let colleague = office.person(tx, "Colleague").await;
-            for person in [&leaver, &colleague] {
-                office
-                    .contract(tx, person, day(1, 1), None, 9_000_000)
-                    .await;
-            }
-            an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
-            departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
-            a_new_contract_stays_on_the_payroll(tx, &office).await;
-            a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
-            the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
-            Err::<(), _>(Error::user("undo the payroll office"))
-        })
+pub async fn check(orm: &Orm, currency: i64) {
+    let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+    let company = create(
+        &mut tx,
+        "res.company",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Payroll office".into()))
+            .set_cell("currency_id", Cell::Id(currency)),
+    )
+    .await
+    .int()
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+
+    let mut tx = orm
+        .begin_with(SUPERUSER_ID, Context::new().with_company_id(company))
         .await
-        .unwrap_err();
-    assert!(
-        undone.to_string().contains("undo the payroll office"),
-        "{undone}"
-    );
+        .unwrap();
+    let tx = &mut tx;
+    let structure = create(tx, "hr.payroll.structure", named("Monthly", company))
+        .await
+        .int()
+        .unwrap();
+    for (code, kind) in [("BASIC", "wage"), ("CORRECTION", "input")] {
+        rule(tx, company, structure, code, kind, RawVals::new()).await;
+    }
+    let office = Office { company, structure };
+    let leaver = office.person(tx, "June leaver").await;
+    let colleague = office.person(tx, "Colleague").await;
+    for person in [&leaver, &colleague] {
+        office
+            .contract(tx, person, day(1, 1), None, 9_000_000)
+            .await;
+    }
+    an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
+    departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
+    a_new_contract_stays_on_the_payroll(tx, &office).await;
+    a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
+    the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
+    tx.rollback().await.unwrap();
 }
 
 /// After the regular month an adjustment pays its input to the one employee that has it: not the

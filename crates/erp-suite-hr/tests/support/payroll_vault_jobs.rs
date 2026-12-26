@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The running worker reopens a job-specific envelope without receiving a browser session.
 use super::{Auth, Cell, CredentialOptions, SessionSecret, TestDb};
-use erp_fields::{Date, Uuid};
+use erp_fields::{Date, Decimal, Uuid};
 use erp_orm::{
     RawVals,
     jobs::{EnqueueRequest, JobKey, JobRunner, OnDuplicate},
@@ -53,6 +53,25 @@ pub(super) async fn compute_and_queue_again(
     )
     .await;
     let run = batch.int().unwrap();
+    let contract = client
+        .query_one(
+            "SELECT id,employee_id FROM hr_employee_version WHERE company_id=$1 AND name='Contract A'",
+            &[&company],
+        )
+        .await
+        .unwrap();
+    super::create(
+        tx,
+        "hr.payslip.input",
+        RawVals::new()
+            .set_cell("company_id", Cell::Id(company))
+            .set_cell("run_id", Cell::Id(run))
+            .set_cell("employee_id", Cell::Id(contract.get(1)))
+            .set_cell("contract_id", Cell::Id(contract.get(0)))
+            .set_cell("code", Cell::Str("SUPPLEMENT".into()))
+            .set_cell("amount", Cell::Decimal(Decimal::from(500))),
+    )
+    .await;
     super::create(
         tx,
         "hr.payroll.compute.request",
