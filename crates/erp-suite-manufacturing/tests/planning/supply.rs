@@ -547,3 +547,58 @@ fn a_late_order_starts_today_with_the_recipe_that_was_published_today() {
         }
     });
 }
+
+#[test]
+fn planning_needs_the_quantity_that_a_released_order_keeps() {
+    run(|| async {
+        let shop = shop().await;
+        let mut tx = erp_testkit::begin_audited_fixture(&shop.orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let bin: i64 = tx
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE id=$1",
+                &[&shop.warehouse],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        // One board makes three tables, so ten tables take 3.33 boards.
+        erp_addon_stock::apply_quant_changes(
+            &mut tx,
+            &[erp_addon_stock::QuantChange::new(
+                erp_addon_stock::QuantKey::new(shop.company, shop.bought, bin),
+                Decimal::new(333, 2),
+                Decimal::ZERO,
+            )],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut tx = shop.begin(shop.planner).await;
+        let plan = shop.plan(&mut tx).await;
+        shop.rule(&mut tx, shop.made, "make", 1).await;
+        shop.rule(&mut tx, shop.bought, "buy", 1000).await;
+        shop.recipe(&mut tx, shop.week(-4), 3, 1).await;
+        shop.forecast(&mut tx, shop.made, 1, 10).await;
+        let open = requirements(&mut tx, &plan).await;
+        assert_eq!(
+            open.iter().map(|p| (p.1, p.2)).collect::<Vec<_>>(),
+            [(shop.made, 10.into())]
+        );
+        let accepted = proposal(&tx, open[0].0);
+        action(&accepted, &mut tx, "action_approve").await;
+        assert_eq!(requirements(&mut tx, &plan).await, []);
+        let order = accepted.related(&mut tx, "production_id").await.unwrap();
+        order
+            .call::<(), ()>(&mut tx, "action_release", ())
+            .await
+            .unwrap();
+        assert_eq!(
+            order.cell(&mut tx, "availability").await.unwrap(),
+            Cell::Str("Available".into())
+        );
+        assert_eq!(requirements(&mut tx, &plan).await, []);
+    });
+}
