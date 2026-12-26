@@ -34,6 +34,15 @@ const OPERATION_FIELDS: [&str; 8] = [
     "signed_on",
     "name",
 ];
+/// Fields whose change can give a quotation another pricelist, currency, date or fiscal position.
+const PRICING_FIELDS: [&str; 6] = [
+    "pricelist_id",
+    "company_id",
+    "date_order",
+    "fiscal_position_id",
+    "partner_id",
+    "partner_shipping_id",
+];
 /// The fields of `OPERATION_FIELDS` a create refuses.
 const CREATE_REFUSED: &[&str] = OPERATION_FIELDS.split_at(7).0;
 
@@ -1046,14 +1055,24 @@ impl SaleOrder {
         crate::amounts::onchange_order_totals(tx, this.as_records()).await
     }
 
-    /// Live `onchange` when pricelist, currency, fiscal position or order date changes on a draft
-    /// quotation: remaps line taxes, reprices untouched lines, and refreshes order totals.
-    #[onchange("pricelist_id", "currency_id", "fiscal_position_id", "date_order")]
+    /// Live `onchange` when pricelist, currency or order date changes on a draft quotation: prices
+    /// its lines again as saving does, and refreshes order totals.
+    #[onchange("pricelist_id", "currency_id", "date_order")]
     async fn _onchange_order_pricing(
         this: &RecordSet<SaleOrder>,
         tx: &mut Transaction,
     ) -> Result<OnchangeResult> {
         crate::amounts::onchange_order_pricing(tx, this.as_records()).await
+    }
+
+    /// Live `onchange` when the fiscal position changes on a draft quotation: takes the taxes of
+    /// its lines again as saving does, and refreshes order totals.
+    #[onchange("fiscal_position_id")]
+    async fn _onchange_order_taxes(
+        this: &RecordSet<SaleOrder>,
+        tx: &mut Transaction,
+    ) -> Result<OnchangeResult> {
+        crate::amounts::onchange_order_taxes(tx, this.as_records()).await
     }
 
     /// The header fields a locked order refuses to change: customer, invoice address, delivery
@@ -1177,12 +1196,13 @@ impl SaleOrder {
     /// The client-write rules of the header (B2): the operation fields are never
     /// written; a cancelled order is frozen; a locked order refuses its protected fields; a
     /// confirmed order refuses a new customer and a new company, a quotation with lines a new
-    /// company.
+    /// company. Lines and optional products of a quotation follow its header before their own
+    /// changes of the same write, so what those give stays.
     #[method(override)]
     async fn write(
         this: &RecordSet<SaleOrder>,
         tx: &mut Transaction,
-        vals: RawVals,
+        mut vals: RawVals,
         sup: Super,
     ) -> Result<()> {
         refuse_operation_fields(tx, &vals, &OPERATION_FIELDS)?;
@@ -1302,103 +1322,27 @@ impl SaleOrder {
                 )));
             }
         }
-        let recurrency = ["pricelist_id", "company_id"]
-            .iter()
-            .any(|field| written.contains(field));
-        let ids: BTreeSet<i64> = records.ids().into_iter().collect();
-        // Capture prior currencies and hand-set prices before writing the new pricelist:
-        // a same-currency pricelist change preserves hand-set prices; a currency change reprices all
-        // and converts the amounts no price list gives.
-        let pricelist_change = if written.contains("pricelist_id") {
-            let prior_currencies: BTreeMap<i64, Option<RecId>> = records
-                .ids()
-                .into_iter()
-                .zip(
-                    RecordSet::<SaleOrder>::try_from(records.clone())?
-                        .mapped(tx, SaleOrder::CURRENCY_ID)
-                        .await?,
-                )
-                .collect();
-            let lines = this
-                .env()
-                .records("sale.order.line")?
-                .search(
-                    tx,
-                    &Domain::condition(
-                        "order_id",
-                        Operator::In,
-                        ids.iter().copied().collect::<Vec<_>>(),
-                    )?,
-                )
-                .await?;
-            let manual = crate::amounts::manual_prices(tx, &lines).await?;
-            let unlisted = crate::amounts::unlisted_prices(tx, &lines, &ids, &vals).await?;
-            Some((prior_currencies, lines, manual, unlisted))
-        } else {
-            None
-        };
-        let refresh_recipe = !written.contains("pricelist_id")
-            && ["company_id", "date_order", "fiscal_position_id"]
-                .iter()
-                .any(|f| written.contains(*f));
-        sup.call(tx, records, (vals,)).await?;
-        if let Some((prior_currencies, lines, mut manual, unlisted)) = pricelist_change {
-            // the same save can remove lines
-            let lines = lines.exists(tx).await?;
-            let new_currencies: BTreeMap<i64, Option<RecId>> = records
-                .ids()
-                .into_iter()
-                .zip(
-                    RecordSet::<SaleOrder>::try_from(records.clone())?
-                        .mapped(tx, SaleOrder::CURRENCY_ID)
-                        .await?,
-                )
-                .collect();
-            let currency_changed: BTreeMap<i64, i64> = prior_currencies
-                .into_iter()
-                .filter(|(oid, old_cur)| new_currencies.get(oid) != Some(old_cur))
-                .filter_map(|(oid, old_cur)| Some((oid, old_cur?.get())))
-                .collect();
-            if !currency_changed.is_empty() {
-                let line_orders = lines.cells(tx, "order_id").await?;
-                for (lid, order_cell) in lines.ids().into_iter().zip(line_orders) {
-                    if let Cell::Id(oid) = order_cell
-                        && currency_changed.contains_key(&oid)
-                    {
-                        manual.remove(&lid);
-                    }
-                }
-                crate::amounts::convert_unlisted(tx, this.env(), unlisted, &currency_changed)
-                    .await?;
+        if !PRICING_FIELDS.iter().any(|field| written.contains(field)) {
+            return sup.call(tx, records, (vals,)).await;
+        }
+        let mut given = RawVals::new();
+        for field in ["order_line", "sale_order_option_ids"] {
+            if let Some(commands) = vals.remove_commands(field) {
+                given.insert_commands(field.into(), commands);
             }
-            crate::amounts::reprice(tx, this.env(), &lines, &manual, true, false).await?;
-            crate::bundle::update(tx, &lines).await?;
         }
-        if refresh_recipe {
-            let ids: Vec<_> = ids.iter().copied().collect();
-            let rows = tx.query("SELECT l.id FROM sale_order_line l JOIN sale_order o ON o.id=l.order_id WHERE l.order_id=ANY($1) AND l.bundle_snapshot IS NOT NULL AND o.state IN ('draft','sent') ORDER BY l.id",&[&ids]).await?;
-            let matched = rows
-                .iter()
-                .map(|r| {
-                    r.try_get(0).map_err(|e| {
-                        Error::db("Reading quotation package lines failed.").with_source(e)
-                    })
-                })
-                .collect::<Result<Vec<i64>>>()?;
-            let lines = this.env().records("sale.order.line")?.browse(matched)?;
-            lines.check_access(tx, Operation::Write).await?;
-            crate::bundle::update(tx, &lines).await?;
-            crate::amounts::sync_lines(tx, this.env(), &lines).await?;
+        let ids: BTreeSet<i64> = records.ids().into_iter().collect();
+        let former = crate::amounts::heads(tx, this.env(), &ids).await?;
+        sup.call(tx, records, (vals,)).await?;
+        crate::amounts::follow_heads(tx, this.env(), &former).await?;
+        if given.is_empty() {
+            return Ok(());
         }
-        if recurrency {
-            // a new currency rounds every line and total again
-            crate::amounts::resync_orders(tx, this.env(), &ids).await?;
-        }
-        Ok(())
+        records.write_base(tx, given).await
     }
 
-    /// Recomputes unit prices on all product lines of draft/sent quotations from the current
-    /// pricelist (including multi-currency conversion).
+    /// Recomputes unit prices on all product lines and on the optional products not added yet of
+    /// draft/sent quotations from the current pricelist (including multi-currency conversion).
     #[method]
     #[rpc(effect = write)]
     pub async fn action_update_prices(
@@ -1441,6 +1385,14 @@ impl SaleOrder {
             .await?;
         let empty_manual = BTreeSet::new();
         crate::amounts::reprice(tx, this.env(), &lines, &empty_manual, true, false).await?;
+        let heads = crate::amounts::heads(tx, this.env(), &ids).await?;
+        for (order, head) in records
+            .browse(ids.iter().copied())?
+            .iter()
+            .zip(heads.values())
+        {
+            crate::amounts::reprice_options(tx, &order, None, head).await?;
+        }
         crate::bundle::update(tx, &lines).await?;
         crate::amounts::resync_orders(tx, this.env(), &ids).await
     }

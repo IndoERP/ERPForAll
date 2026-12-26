@@ -667,6 +667,12 @@ impl SaleOrderOption {
             };
             let price = opt.get(tx, SaleOrderOption::PRICE_UNIT).await?;
             let discount = opt.get(tx, SaleOrderOption::DISCOUNT).await?;
+            // tells a price typed on the option from the list's, as on a line form
+            let heads = crate::amounts::heads(tx, &env, &BTreeSet::from([order_id])).await?;
+            let head = heads
+                .get(&order_id)
+                .ok_or_else(|| Error::invariant(format!("sales order {order_id} was not read")))?;
+            let listed = crate::amounts::price_of(tx, &env, head, product_id, qty, uom_id).await?;
 
             let mut lvals = RawVals::new();
             lvals.insert("order_id".into(), Cell::Id(order_id));
@@ -677,6 +683,7 @@ impl SaleOrderOption {
             lvals.insert("product_uom_qty".into(), Cell::Decimal(qty));
             lvals.insert("product_uom_id".into(), Cell::Id(uom_id));
             lvals.insert("price_unit".into(), Cell::Decimal(price));
+            lvals.insert("technical_price_unit".into(), Cell::Decimal(listed));
             lvals.insert("discount".into(), Cell::Decimal(discount));
             env.records("sale.order.line")?
                 .create(tx, vec![lvals])
