@@ -92,7 +92,10 @@ impl OnboardingTask {
         vals: RawVals,
         sup: Super,
     ) -> Result<()> {
-        require_hr(tx, this.env()).await?;
+        // The assignee completes the own task; everything else about it is for HR.
+        if vals.len() != 1 || vals.get("state") != Some(&Cell::Str("done".into())) {
+            require_hr(tx, this.env()).await?;
+        }
         if vals.contains("applicant_id")
             || vals.contains("employee_id")
             || vals.contains("company_id")

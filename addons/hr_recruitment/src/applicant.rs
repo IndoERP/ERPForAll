@@ -341,6 +341,26 @@ async fn rejoin(tx: &mut Transaction, employee: &Records, mut vals: RawVals) -> 
 
 #[methods(Applicant, addon = "hr_recruitment")]
 impl Applicant {
+    #[constrains("interviewer_id")]
+    async fn _check_interviewer(this: &RecordSet<Applicant>, tx: &mut Transaction) -> Result<()> {
+        for row in this.as_records().iter() {
+            let Cell::Id(user) = row.cell(tx, "interviewer_id").await? else {
+                continue;
+            };
+            let user = erp_sdk::UserId::new(user)?;
+            if !tx
+                .user_has_group(row.env(), user, "hr_recruitment.group_interviewer")
+                .await?
+                && !tx.user_has_group(row.env(), user, HR).await?
+            {
+                return Err(Error::validation(
+                    "This interviewer cannot open applications yet. Ask an administrator for the Interviewer role in Settings, Users, or choose somebody else.",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[method(override)]
     async fn create(
         this: &RecordSet<Applicant>,
