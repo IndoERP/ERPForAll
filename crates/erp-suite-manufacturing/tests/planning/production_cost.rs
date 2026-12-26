@@ -82,7 +82,11 @@ impl Plant {
     /// Save the work so far. A transfer cannot start after other stock work in one transaction.
     async fn save(&self, tx: Transaction) -> Transaction {
         let user = tx.env().uid();
-        let mut tx = tx;
+        self.sign_in(tx, user).await
+    }
+
+    /// Save the work so far and go on as this user. The approval inbox accepts no stand-in.
+    async fn sign_in(&self, mut tx: Transaction, user: i64) -> Transaction {
         tx.commit().await.unwrap();
         self.orm
             .begin_with(
@@ -883,28 +887,35 @@ fn two_orders_share_a_debit_and_every_allocation_keeps_its_own_approval() {
             .await
             .unwrap();
         step(&mut tx, &accountant, "action_allocate").await;
-        for (charge, documents) in [(&charge, 2), (&other, 1)] {
-            let accountant = charge.with_user(p.preparer);
-            step(&mut tx, &accountant, "action_submit_allocations").await;
-            refusal(&mut tx, &accountant, "action_approve_allocations").await;
-            step(
-                &mut tx,
-                &charge.with_user(p.manager),
-                "action_approve_allocations",
-            )
-            .await;
+        let system = tx.env().uid();
+        let charges = [(charge.int().unwrap(), 2), (other.int().unwrap(), 1)];
+        let mine = |tx: &Transaction, id| {
+            let charges = tx.env().records("mrp.cost.charge").unwrap();
+            charges.browse([id]).unwrap()
+        };
+        let mut tx = p.sign_in(tx, p.preparer).await;
+        for (id, _) in charges {
+            let charge = mine(&tx, id);
+            step(&mut tx, &charge, "action_submit_allocations").await;
+            refusal(&mut tx, &charge, "action_approve_allocations").await;
+        }
+        let mut tx = p.sign_in(tx, p.manager).await;
+        for (id, documents) in charges {
+            let charge = mine(&tx, id);
+            step(&mut tx, &charge, "action_approve_allocations").await;
             let decisions = tx
                 .query(
                     "SELECT 1 FROM stock_cost_adjustment a
                      JOIN ir_approval_request q ON q.target_model='stock.cost.adjustment' AND q.document_id=a.id
                      JOIN ir_approval_decision d ON d.request_id=q.id AND d.approved AND d.reviewer_id=$2
                      WHERE a.mrp_charge_id=$1 AND a.state='posted' AND a.approved_by=$2 AND a.submitted_by=$3",
-                    &[&charge.int().unwrap(), &p.manager, &p.preparer],
+                    &[&id, &p.manager, &p.preparer],
                 )
                 .await
                 .unwrap();
             assert_eq!(decisions.len(), documents);
         }
+        let mut tx = p.sign_in(tx, system).await;
         assert_eq!(p.wip_balance(&mut tx).await, Decimal::ZERO);
         assert_eq!(first.stock_value(&mut tx).await, 1_200_000.into());
         assert_eq!(second.stock_value(&mut tx).await, 800_000.into());
