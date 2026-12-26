@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
-use erp_addon_barcodes_gs1_nomenclature::{WeightUnit, parse_gs1_elements, split_combined_barcode};
+use erp_addon_barcodes_gs1_nomenclature::{
+    WeightUnit, gtin_forms, parse_gs1_elements, split_combined_barcode,
+};
 use erp_addon_base::ir_config_setting::read_values;
 use erp_addon_stock::StockPicking;
 use erp_sdk::money::{ExactRatio, Increment, RoundingMode};
@@ -160,16 +162,37 @@ pub fn decode_scan_input(raw: &str, separator: &str) -> Result<DecodedScan> {
     })
 }
 
-/// Convert an encoded mass at the same precision and rounding used for stock move lines.
+/// Convert the encoded quantity to the product's unit `target`, at the same precision and rounding
+/// used for stock move lines: a mass from its unit on the label, a count of packs from `packaging`.
 async fn inventory_quantity(
     env: &Env,
     tx: &mut Transaction,
     scan: &DecodedScan,
+    packaging: Option<i64>,
     target: i64,
 ) -> Result<Decimal> {
-    let Some(unit) = scan.unit else {
-        return Ok(scan.quantity);
+    let source = match (scan.unit, packaging) {
+        (Some(unit), _) => weight_unit(env, tx, unit).await?,
+        (None, Some(unit)) => env.records("uom.uom")?.browse([unit])?,
+        (None, None) => return Ok(scan.quantity),
     };
+    let exact: ExactRatio = source
+        .call(tx, "_compute_quantity", (scan.quantity, target))
+        .await?;
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
+    let quantity = exact.quantize(
+        &Increment::from_places(digits)?,
+        RoundingMode::HalfAwayFromZero,
+    )?;
+    if quantity <= Decimal::ZERO {
+        return Err(Error::validation(
+            "The scanned quantity rounds to zero at the product unit precision.",
+        ));
+    }
+    Ok(quantity)
+}
+
+async fn weight_unit(env: &Env, tx: &mut Transaction, unit: WeightUnit) -> Result<Records> {
     let xmlid = match unit {
         WeightUnit::Kilogram => "uom.product_uom_kgm",
         WeightUnit::Pound => "uom.product_uom_lb",
@@ -187,20 +210,12 @@ async fn inventory_quantity(
             "{xmlid} must identify a unit of measure."
         )));
     }
-    let exact: ExactRatio = source
-        .call(tx, "_compute_quantity", (scan.quantity, target))
-        .await?;
-    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
-    let quantity = exact.quantize(
-        &Increment::from_places(digits)?,
-        RoundingMode::HalfAwayFromZero,
-    )?;
-    if quantity <= Decimal::ZERO {
-        return Err(Error::validation(
-            "Net weight rounds to zero at the product unit precision.",
-        ));
-    }
-    Ok(quantity)
+    Ok(source)
+}
+
+/// The lower-case forms under which a product can be stored for the scanned key.
+fn lookup_keys(key: &str) -> Vec<String> {
+    gtin_forms(&key.to_lowercase())
 }
 
 async fn global_barcode_separator(tx: &mut Transaction) -> Result<String> {
@@ -693,22 +708,37 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
         scope::check_package(&env, tx, company_id, id).await?;
     }
     // Look up product by barcode or default_code scoped to the session's company.
-    let prod_rows = tx
+    let keys = lookup_keys(&decoded.product_key);
+    let mut prod_rows = tx
         .query(
-            "SELECT pp.id::int8, pt.uom_id::int8, COALESCE(pt.tracking,'none') \
+            "SELECT pp.id::int8, pt.uom_id::int8, COALESCE(pt.tracking,'none'), NULL::int8 \
              FROM product_product pp \
              JOIN product_template pt ON pt.id = pp.product_tmpl_id \
              WHERE pp.active IS TRUE \
                AND (pt.company_id IS NULL OR pt.company_id = $2) \
                AND ( \
-                 lower(COALESCE(pp.barcode, '')) = lower($1) \
-                 OR lower(COALESCE(pp.default_code, '')) = lower($1) \
-                 OR lower(COALESCE(pt.barcode, '')) = lower($1) \
-                 OR lower(COALESCE(pt.default_code, '')) = lower($1) \
+                 lower(pp.barcode) = ANY($1) OR lower(pp.default_code) = ANY($1) \
+                 OR lower(pt.barcode) = ANY($1) OR lower(pt.default_code) = ANY($1) \
                ) ORDER BY pt.company_id NULLS LAST, pp.id LIMIT 2",
-            &[&decoded.product_key, &company_id],
+            &[&keys, &company_id],
         )
         .await?;
+    if prod_rows.is_empty() {
+        // The barcode of a carton names the product and the unit that is counted.
+        prod_rows = tx
+            .query(
+                "SELECT pp.id::int8, pt.uom_id::int8, COALESCE(pt.tracking,'none'), pack.uom_id::int8 \
+                 FROM product_uom pack \
+                 JOIN product_product pp ON pp.id = pack.product_id \
+                 JOIN product_template pt ON pt.id = pp.product_tmpl_id \
+                 WHERE pp.active IS TRUE AND lower(pack.barcode) = ANY($1) \
+                   AND (pack.company_id IS NULL OR pack.company_id = $2) \
+                   AND (pt.company_id IS NULL OR pt.company_id = $2) \
+                 ORDER BY pack.id LIMIT 2",
+                &[&keys, &company_id],
+            )
+            .await?;
+    }
     if prod_rows.len() > 1 {
         return Err(Error::user(
             "This barcode identifies several active products. Scan the unique barcode of the intended variant.",
@@ -731,9 +761,10 @@ async fn process_scan(records: Records, tx: &mut Transaction, session_id: i64) -
     let product_id: i64 = prow.try_get(0).map_err(db_err)?;
     let uom_id: i64 = prow.try_get(1).map_err(db_err)?;
     let tracking: String = prow.try_get(2).map_err(db_err)?;
+    let packaging: Option<i64> = prow.try_get(3).map_err(db_err)?;
     let prod_rec = env.records("product.product")?.browse(vec![product_id])?;
     prod_rec.check_access(tx, Operation::Read).await?;
-    let quantity = inventory_quantity(&env, tx, &decoded, uom_id).await?;
+    let quantity = inventory_quantity(&env, tx, &decoded, packaging, uom_id).await?;
     validate_tracking(&tracking, decoded.lot_name.as_deref(), quantity)?;
     let product_label = match prod_rec.cell(tx, "display_name").await? {
         Cell::Str(s) if !s.trim().is_empty() => s.to_string(),
@@ -1026,13 +1057,14 @@ async fn validate_session(
 
 #[methods(StockBarcodeSession, addon = "stock_barcode")]
 impl StockBarcodeSession {
-    /// Domain addons share the scanner's configured GS1 and combined-code decoder.
+    /// Domain addons share the scanner's configured GS1 and combined-code decoder. The product is
+    /// given by the lower-case forms of its barcode or reference.
     #[method]
     async fn _decode_stock_scan(
         _this: &RecordSet<StockBarcodeSession>,
         tx: &mut Transaction,
         raw: String,
-    ) -> Result<(String, Option<String>, Decimal)> {
+    ) -> Result<(Vec<String>, Option<String>, Decimal)> {
         let separator = global_barcode_separator(tx).await?;
         let scan = decode_scan_input(&raw, &separator)?;
         if scan.unit.is_some() {
@@ -1040,7 +1072,7 @@ impl StockBarcodeSession {
                 "This scanner requires a quantity in product units. Use a stock scan session for net-weight labels.",
             ));
         }
-        Ok((scan.product_key, scan.lot_name, scan.quantity))
+        Ok((lookup_keys(&scan.product_key), scan.lot_name, scan.quantity))
     }
 
     #[method(override)]
