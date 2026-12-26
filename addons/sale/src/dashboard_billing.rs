@@ -71,7 +71,7 @@ pub(super) async fn remaining_by_order(
         let discount: Option<Decimal> = row.try_get(4).map_err(decode)?;
         let discount = discount.unwrap_or_default();
         let ordered: Decimal = row.try_get(5).map_err(decode)?;
-        let quantity = match policy {
+        let quantity: Decimal = match policy {
             // The stored billing base excludes returned and credited ordered units.
             "order" => row.try_get(10).map_err(decode)?,
             "delivery" => row.try_get(6).map_err(decode)?,
