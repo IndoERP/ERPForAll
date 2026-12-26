@@ -428,7 +428,7 @@ impl Form {
             .unwrap();
         let changed = answer.dict().unwrap().get("value").unwrap();
         for name in shown {
-            if let Some(value) = changed.dict().unwrap().get(name) {
+            if let Ok(value) = changed.dict().unwrap().get(name) {
                 self.values.insert(name.to_owned(), value);
             }
         }
