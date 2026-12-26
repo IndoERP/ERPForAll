@@ -250,6 +250,13 @@ const GENERIC_COA: &[ChartAccountSpec] = &[
         company_role: None,
     },
     ChartAccountSpec {
+        code: "302000",
+        name: "Retained Earnings",
+        account_type: "equity",
+        reconcile: false,
+        company_role: None,
+    },
+    ChartAccountSpec {
         code: "400000",
         name: "Product Sales",
         account_type: "income",
@@ -360,6 +367,13 @@ const ID_SAK_COA: &[ChartAccountSpec] = &[
     ChartAccountSpec {
         code: "311000",
         name: "Modal Disetor",
+        account_type: "equity",
+        reconcile: false,
+        company_role: None,
+    },
+    ChartAccountSpec {
+        code: "321000",
+        name: "Laba Ditahan",
         account_type: "equity",
         reconcile: false,
         company_role: None,

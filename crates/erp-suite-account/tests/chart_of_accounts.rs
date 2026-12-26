@@ -460,6 +460,7 @@ async fn replace_chart() {
         .unwrap();
     let indonesian = target.with_context([("lang", Value::str("id_ID"))]);
     activate(&mut tx, &indonesian, "generic_coa").await.unwrap();
+    assert_eq!(codes(&mut tx, id, "equity").await, ["301000", "302000"]);
     let env = tx.env().with_company(id).unwrap();
     let branch = create(
         &mut tx,
@@ -492,7 +493,8 @@ async fn replace_chart() {
     let direct = companies.browse([fresh]).unwrap();
     activate(&mut tx, &direct, "id_sak").await.unwrap();
     let chart = rows(&mut tx, CHART, id).await;
-    assert_eq!(chart.len(), 16);
+    assert_eq!(chart.len(), 17);
+    assert_eq!(codes(&mut tx, id, "equity").await, ["311000", "321000"]);
     assert_eq!(chart, rows(&mut tx, CHART, fresh).await);
     let names = "SELECT a.name->>'id_ID' FROM account_account a \
          JOIN account_account_res_company_rel r ON r.account_account_id = a.id \

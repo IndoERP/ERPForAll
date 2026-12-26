@@ -51,6 +51,8 @@ If an invoice is refused because the company has several receivable or payable a
 3. Enable **Allow Reconciliation** on receivable, payable, and outstanding payment/receipt clearing accounts so payments and credit notes can be matched against open items.
 4. Click **New** to add a custom account, assign its code, account type, currency (optional), and any **Account Tags** used for tax or cash-flow classification.
 
+New charts include **Retained Earnings** (302000) or **Laba Ditahan** (321000). Existing companies can keep their own account or create a separate equity account for retained earnings. For consolidation, map share capital and retained earnings separately.
+
 ![The Chart of Accounts defines every statutory ledger account, type classification, and reconciliation capability.](../assets/user-manual/accounting/chart-of-accounts.webp)
 
 <a id="journals-and-taxes"></a>
