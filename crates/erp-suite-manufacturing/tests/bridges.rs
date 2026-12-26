@@ -1694,3 +1694,192 @@ fn a_corrected_expiration_date_moves_the_other_dates() {
         tx.commit().await.unwrap();
     });
 }
+
+/// An internal location of the warehouse beside its stock.
+async fn dock(setup: &mut Transaction, company: i64) -> i64 {
+    let root: i64 = setup
+        .query(
+            "SELECT view_location_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+            &[&company],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    create(
+        setup,
+        "stock.location",
+        RawVals::new()
+            .set_cell("name", Cell::Str("Dock".into()))
+            .set_cell("usage", Cell::Str("internal".into()))
+            .set_cell("location_id", Cell::Id(root))
+            .set_cell("company_id", Cell::Id(company)),
+    )
+    .await
+    .int()
+    .unwrap()
+}
+
+/// A confirmed transfer of the operation type and destination, reserved from the warehouse stock.
+async fn reserved_transfer(
+    tx: &mut Transaction,
+    company: i64,
+    product: i64,
+    quantity: i64,
+    kind: &str,
+    destination: i64,
+    next: Option<&Records>,
+) -> Records {
+    let row = tx
+        .query(
+            "SELECT w.lot_stock_id, t.id FROM stock_warehouse w \
+             JOIN stock_picking_type t ON t.warehouse_id=w.id AND t.code=$2 \
+             WHERE w.company_id=$1 ORDER BY w.id, t.id LIMIT 1",
+            &[&company, &kind],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+    let route = RawVals::new()
+        .set_cell("company_id", Cell::Id(company))
+        .set_cell("location_id", Cell::Id(row.get(0)))
+        .set_cell("location_dest_id", Cell::Id(destination));
+    let transfer = create(
+        tx,
+        "stock.picking",
+        route
+            .clone()
+            .set_cell("picking_type_id", Cell::Id(row.get(1))),
+    )
+    .await;
+    let mut vals = route
+        .set_cell("picking_id", Cell::Id(transfer.int().unwrap()))
+        .set_cell("product_id", Cell::Id(product))
+        .set_cell("product_uom_qty", Cell::Decimal(quantity.into()));
+    if let Some(next) = next {
+        vals = vals.set_commands(
+            "move_dest_ids",
+            [erp_orm::Command::link(
+                erp_fields::RecId::from_real(
+                    next.related(tx, "move_ids").await.unwrap().int().unwrap(),
+                )
+                .unwrap(),
+            )],
+        );
+    }
+    create(tx, "stock.move", vals).await;
+    for method in ["action_confirm", "action_assign"] {
+        transfer.call::<(), ()>(tx, method, ()).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    transfer
+}
+
+#[test]
+fn an_expired_lot_stays_in_the_warehouse() {
+    common::run(|| async {
+        let (db, bootstrap) = installed(&["product_expiry"], false).await;
+        let mut setup = erp_testkit::begin_audited_fixture(&bootstrap, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xid(&mut setup, "base", "main_company").await;
+        let user = warehouse_user(&mut setup, company).await;
+        enable(&mut setup, "group_production_lot").await;
+        let milk = perishable(&mut setup, "Milk", "8991234567891").await;
+        let bin: i64 = setup
+            .query(
+                "SELECT lot_stock_id FROM stock_warehouse WHERE company_id=$1 ORDER BY id LIMIT 1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let fefo = xid(&mut setup, "product_expiry", "removal_fefo").await;
+        setup
+            .env()
+            .records("stock.location")
+            .unwrap()
+            .browse([bin])
+            .unwrap()
+            .write(
+                &mut setup,
+                RawVals::new().set_cell("removal_strategy_id", Cell::Id(fefo)),
+            )
+            .await
+            .unwrap();
+        let customers = xid(&mut setup, "stock", "stock_location_customers").await;
+        let dock = dock(&mut setup, company).await;
+        setup.commit().await.unwrap();
+        let orm = policy_orm(&db, &bootstrap).await;
+        let mut tx = orm.begin(user).await.unwrap();
+        for (name, days) in [("LOT-A", 20), ("LOT-B", 180), ("LOT-C", 270)] {
+            let receipt = confirmed_receipt(&mut tx, company, milk, 50).await;
+            enter_lot(&mut tx, &receipt, name, Some(days_ahead(days))).await;
+            validate(&mut tx, &receipt).await;
+        }
+        let lots = |rows: Vec<(Decimal, Option<String>, bool)>| -> Vec<(i64, String)> {
+            let mut lots: Vec<_> = rows
+                .into_iter()
+                .map(|(quantity, name, _)| {
+                    (i64::try_from(quantity).unwrap(), name.unwrap_or_default())
+                })
+                .collect();
+            lots.sort();
+            lots
+        };
+
+        // The correction puts LOT-C first for removal; LOT-A then expires.
+        let last = lot(&mut tx, milk, "LOT-C").await;
+        let expire = |days: i64| {
+            RawVals::new().set_cell("expiration_date", Cell::DateTime(days_ahead(days)))
+        };
+        last.write(&mut tx, expire(150)).await.unwrap();
+        let old = lot(&mut tx, milk, "LOT-A").await;
+        old.write(&mut tx, expire(-1)).await.unwrap();
+        tx.commit().await.unwrap();
+        let delivery =
+            reserved_transfer(&mut tx, company, milk, 60, "outgoing", customers, None).await;
+        assert_eq!(
+            lots(open_lines(&mut tx, &delivery).await),
+            [(10, "LOT-B".to_owned()), (50, "LOT-C".to_owned())]
+        );
+
+        // The step before the delivery leaves the expired lot too; other transfers may take it.
+        let picked =
+            reserved_transfer(&mut tx, company, milk, 5, "internal", dock, Some(&delivery)).await;
+        assert_eq!(
+            lots(open_lines(&mut tx, &picked).await),
+            [(5, "LOT-B".to_owned())]
+        );
+        let away = reserved_transfer(&mut tx, company, milk, 20, "internal", dock, None).await;
+        assert_eq!(
+            lots(open_lines(&mut tx, &away).await),
+            [(20, "LOT-A".to_owned())]
+        );
+        validate(&mut tx, &away).await;
+
+        // Chosen by hand, the expired lot is refused by name and nothing moves.
+        let urgent =
+            reserved_transfer(&mut tx, company, milk, 5, "outgoing", customers, None).await;
+        urgent
+            .related(&mut tx, "move_ids")
+            .await
+            .unwrap()
+            .related(&mut tx, "move_line_ids")
+            .await
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("lot_id", Cell::Id(old.int().unwrap())),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(
+            refusal(&mut tx, &urgent, "button_validate")
+                .await
+                .contains("Lot LOT-A of Milk expired on")
+        );
+        assert_ne!(state(&mut tx, &urgent, "state").await, "done");
+        assert_eq!(on_hand(&mut tx, milk).await, Decimal::from(150));
+    });
+}

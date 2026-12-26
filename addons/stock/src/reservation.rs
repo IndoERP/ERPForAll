@@ -65,7 +65,15 @@ const READ_CANDIDATES: &str = "SELECT m.id, m.company_id, m.product_id, m.locati
                WHERE r.move_dest_id = m.id AND o.state NOT IN ('done', 'cancel') \
                  AND (source.id IS NULL OR r.move_orig_id <> source.id)), \
        l.usage IN ('supplier', 'customer', 'inventory', 'production') OR NOT pt.is_storable, \
-       COALESCE(pt.tracking, 'none')::text, m.product_qty \
+       COALESCE(pt.tracking, 'none')::text, m.product_qty, \
+       COALESCE(pt.tracking, 'none') <> 'none' AND EXISTS ( \
+         WITH RECURSIVE step AS ( \
+           SELECT m.id, m.location_dest_id \
+           UNION SELECT next.id, next.location_dest_id FROM step \
+             JOIN stock_move_move_rel r ON r.move_orig_id = step.id \
+             JOIN stock_move next ON next.id = r.move_dest_id AND next.state <> 'cancel') \
+         SELECT 1 FROM step JOIN stock_location d ON d.id = step.location_dest_id \
+         WHERE d.usage = 'customer') \
      FROM stock_move m \
      LEFT JOIN stock_picking ret ON ret.id=m.picking_id AND ret.company_id=m.company_id \
      LEFT JOIN stock_move source ON source.id=m.origin_returned_move_id AND source.state='done' \
@@ -81,11 +89,12 @@ const READ_CANDIDATES: &str = "SELECT m.id, m.company_id, m.product_id, m.locati
 
 /// The probe (1): free stock of each `(company, product, location)` of the arrays, at the
 /// location or below it, oldest incoming date first, matching the product's tracking policy
-/// (lot-less for untracked products, lot/serial quants for tracked products). A plain read, no lock.
+/// (lot-less for untracked products, lot/serial quants for tracked products). An expired lot is
+/// left out of a group that goes to a customer. A plain read, no lock.
 const PROBE: &str = "SELECT g.ord, q.location_id, q.lot_id, q.package_id, q.owner_id, \
        q.quantity - q.reserved_quantity, COALESCE(method.method,'fifo') \
-     FROM unnest($1::int8[], $2::int8[], $3::int8[]) WITH ORDINALITY \
-          AS g(company_id, product_id, location_id, ord) \
+     FROM unnest($1::int8[], $2::int8[], $3::int8[], $4::bool[]) WITH ORDINALITY \
+          AS g(company_id, product_id, location_id, shipped, ord) \
      JOIN stock_location root ON root.id = g.location_id \
      LEFT JOIN LATERAL (SELECT r.method FROM stock_location a JOIN product_removal r ON r.id=a.removal_strategy_id \
         WHERE root.parent_path LIKE a.parent_path || '%' AND (a.company_id IS NULL OR a.company_id=g.company_id) \
@@ -99,6 +108,8 @@ const PROBE: &str = "SELECT g.ord, q.location_id, q.lot_id, q.package_id, q.owne
      JOIN stock_location l ON l.id = q.location_id \
        AND l.parent_path LIKE root.parent_path || '%' \
      LEFT JOIN stock_lot lot ON lot.id=q.lot_id \
+     WHERE NOT g.shipped OR __EXPIRATION_DATE__ IS NULL \
+       OR __EXPIRATION_DATE__ > now() AT TIME ZONE 'UTC' \
      ORDER BY g.ord, \
        CASE WHEN method.method='fefo' THEN __REMOVAL_DATE__ END ASC NULLS LAST, \
        CASE WHEN method.method='lifo' THEN q.in_date END DESC NULLS LAST, \
@@ -171,6 +182,17 @@ struct Candidate {
     chained: bool,
     bypass: bool,
     tracking: String,
+    /// A tracked product that goes to a customer, now or in a later step of the same order.
+    shipped: bool,
+}
+
+/// Moves that share one probe: company, product, source location and whether they go to a customer.
+type Group = (i64, i64, i64, bool);
+
+impl Candidate {
+    fn group(&self) -> Group {
+        (self.company, self.product, self.location, self.shipped)
+    }
 }
 
 /// A free balance the probe found, shared by the moves that read it.
@@ -257,14 +279,15 @@ async fn candidates(tx: &mut Transaction, moves: &[i64]) -> Result<Vec<Candidate
             chained: row.try_get(9).map_err(decode)?,
             bypass: row.try_get(10).map_err(decode)?,
             tracking: row.try_get(11).map_err(decode)?,
+            shipped: row.try_get(13).map_err(decode)?,
         });
     }
     Ok(out)
 }
 
-/// The free slots of each `(company, product, location)` group, in removal order, and the free
+/// The free slots of each group, in removal order, and the free
 /// quantity of every slot (shared across groups whose locations nest).
-async fn probe(tx: &mut Transaction, groups: &[(i64, i64, i64)]) -> Result<Probed> {
+async fn probe(tx: &mut Transaction, groups: &[Group]) -> Result<Probed> {
     let mut lists = vec![Vec::new(); groups.len()];
     let mut free = HashMap::new();
     let mut least_packages = BTreeSet::new();
@@ -278,19 +301,26 @@ async fn probe(tx: &mut Transaction, groups: &[(i64, i64, i64)]) -> Result<Probe
     let companies: Vec<i64> = groups.iter().map(|g| g.0).collect();
     let products: Vec<i64> = groups.iter().map(|g| g.1).collect();
     let locations: Vec<i64> = groups.iter().map(|g| g.2).collect();
+    let shipped: Vec<bool> = groups.iter().map(|g| g.3).collect();
     let expiry =
         tx.env().registry().model("stock.lot").is_some_and(|m| {
             m.field("removal_date").is_some() && m.field("expiration_date").is_some()
         });
-    let sql = PROBE.replace(
-        "__REMOVAL_DATE__",
-        if expiry {
-            "COALESCE(lot.removal_date,lot.expiration_date)"
-        } else {
-            "NULL::timestamp"
-        },
-    );
-    for row in tx.query(&sql, &[&companies, &products, &locations]).await? {
+    let (removal, expiration) = if expiry {
+        (
+            "COALESCE(lot.removal_date,lot.expiration_date)",
+            "lot.expiration_date",
+        )
+    } else {
+        ("NULL::timestamp", "NULL::timestamp")
+    };
+    let sql = PROBE
+        .replace("__REMOVAL_DATE__", removal)
+        .replace("__EXPIRATION_DATE__", expiration);
+    for row in tx
+        .query(&sql, &[&companies, &products, &locations, &shipped])
+        .await?
+    {
         let ord: i64 = row.try_get(0).map_err(decode)?;
         let index = usize::try_from(ord - 1)
             .ok()
@@ -320,7 +350,7 @@ async fn probe(tx: &mut Transaction, groups: &[(i64, i64, i64)]) -> Result<Probe
             package: row.try_get(3).map_err(decode)?,
             owner: row.try_get(4).map_err(decode)?,
         };
-        let (company, product, _) = groups[index];
+        let (company, product, ..) = groups[index];
         free.insert((company, product, slot), row.try_get(5).map_err(decode)?);
         lists[index].push((company, product, slot));
     }
@@ -452,8 +482,8 @@ pub(crate) async fn assign_moves_from(
     let snapshots = snapshots(env, tx, pairs).await?;
 
     let mut takes: Vec<Take> = Vec::new();
-    let mut groups: Vec<(i64, i64, i64)> = Vec::new();
-    let mut group_of: BTreeMap<(i64, i64, i64), usize> = BTreeMap::new();
+    let mut groups: Vec<Group> = Vec::new();
+    let mut group_of: BTreeMap<Group, usize> = BTreeMap::new();
     for (index, c) in candidates.iter().enumerate() {
         if c.missing <= Decimal::ZERO || c.chained {
             continue;
@@ -471,7 +501,7 @@ pub(crate) async fn assign_moves_from(
         if c.mto {
             continue;
         }
-        let key = (c.company, c.product, c.location);
+        let key = c.group();
         group_of.entry(key).or_insert_with(|| {
             groups.push(key);
             groups.len() - 1
@@ -487,7 +517,7 @@ pub(crate) async fn assign_moves_from(
         if c.missing <= Decimal::ZERO || c.chained || c.bypass || c.mto {
             continue;
         }
-        let Some(&index) = group_of.get(&(c.company, c.product, c.location)) else {
+        let Some(&index) = group_of.get(&c.group()) else {
             continue;
         };
         let units = unit_of(c)?;
