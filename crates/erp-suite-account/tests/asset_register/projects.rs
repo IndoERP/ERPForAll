@@ -584,3 +584,58 @@ async fn taxed_bill() {
     assert_eq!(balance_of(&mut tx, l.cip).await, num("-111"));
     tx.rollback().await.unwrap();
 }
+
+#[test]
+fn land_takes_project_costs_and_disposal_without_depreciation_accounts() {
+    big_stack(land);
+}
+
+async fn land() {
+    let fx = installed().await;
+    let company = fx.company;
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let l = ledger_accounts(&mut tx, company).await;
+    let class = category(&mut tx, company, &l, "LAND", "normal").await;
+    model(&tx, company, "account.asset.category").browse([class]).unwrap()
+        .write(&mut tx, RawVals::new()
+            .set_cell("method", text("none"))
+            .set_cell("account_depreciation_id", Cell::Null)
+            .set_cell("account_depreciation_expense_id", Cell::Null)
+            .set_cell("account_disposal_gain_loss_id", Cell::Id(l.expense)))
+        .await.unwrap();
+    let (site, rule) = project(&mut tx, company, &l, "Site", class).await;
+    rule.write(&mut tx, RawVals::new().set_cell("auto_confirm_asset", Cell::Bool(true))).await.unwrap();
+    let site_id = site.int().unwrap();
+    entry(&mut tx, company, l.journal, d(2024, 1, 1),
+        &[(l.cip, "1000"), (l.bank, "-1000")], Some(site_id), true).await;
+    settled(&mut tx, company, &site, d(2024, 1, 31)).await;
+    let parcel = created(&mut tx, company, &site).await;
+    let id = parcel.int().unwrap();
+    assert_eq!(parcel.cell(&mut tx, "state").await.unwrap(), text("open"));
+    assert_eq!(parcel.cell(&mut tx, "method").await.unwrap(), text("none"));
+    rule.write(&mut tx, RawVals::new().set_cell("receiver_type", text("existing_asset"))
+        .set_cell("target_asset_id", Cell::Id(id))).await.unwrap();
+    entry(&mut tx, company, l.journal, d(2024, 2, 1),
+        &[(l.cip, "500"), (l.bank, "-500")], Some(site_id), true).await;
+    settled(&mut tx, company, &site, d(2024, 2, 29)).await;
+    assert_eq!(parcel.cell(&mut tx, "value_residual").await.unwrap(), Cell::Decimal(num("1500")));
+    assert!(parcel.related(&mut tx, "depreciation_line_ids").await.unwrap().is_empty());
+    let denied = tx.savepoint(async |tx| parcel.call::<_, ()>(tx, "action_compute_depreciation_board", ()).await)
+        .await.unwrap_err();
+    assert!(denied.message().contains("No Depreciation"), "{denied}");
+    tx.commit().await.unwrap();
+    let (total, classes) = register(&fx, "2024-02-29").await;
+    assert_eq!(total, classes);
+    assert_eq!(total[3], num("1500"));
+    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let parcel = model(&tx, company, "account.asset").browse([id]).unwrap();
+    parcel.write(&mut tx, RawVals::new().set_cell("disposal_date", Cell::Date(d(2024, 3, 1)))).await.unwrap();
+    parcel.call::<_, ()>(&mut tx, "action_dispose_asset", ()).await.unwrap();
+    assert_eq!(balance_of(&mut tx, l.fixed).await, Decimal::ZERO);
+    assert_eq!(balance_of(&mut tx, l.accum).await, Decimal::ZERO);
+    assert_eq!(balance_of(&mut tx, l.expense).await, num("1500"));
+    parcel.call::<_, ()>(&mut tx, "action_reopen", ()).await.unwrap();
+    assert_eq!(parcel.cell(&mut tx, "state").await.unwrap(), text("open"));
+    assert!(parcel.related(&mut tx, "depreciation_line_ids").await.unwrap().is_empty());
+    assert_eq!(balance_of(&mut tx, l.fixed).await, num("1500"));
+}

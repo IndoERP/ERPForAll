@@ -262,7 +262,7 @@ impl AccountAsset {
         .await?;
         tx.invalidate_records(asset, None).await?;
         if runs {
-            Self::action_compute_depreciation_board(typed, tx).await?;
+            super::rebuild_board(tx, typed).await?;
         }
         Ok(())
     }

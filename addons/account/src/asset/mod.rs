@@ -203,7 +203,7 @@ async fn rebuild_board(tx: &mut Transaction, asset: &RecordSet<AccountAsset>) ->
         .await?[0]
         .try_get(0)
         .map_err(db)?;
-    if left > taken {
+    if left > taken && !matches!(asset.as_records().cell(tx, "method").await?, Cell::Str(v) if v.as_ref() == "none") {
         return AccountAsset::action_compute_depreciation_board(asset, tx).await;
     }
     tx.execute(
@@ -308,6 +308,7 @@ pub struct AccountAssetCategory {
         selection = [
             ("linear", "Straight Line"),
             ("degressive", "Declining Balance"),
+            ("none", "No Depreciation"),
         ],
         required = true,
         default = "linear",
@@ -495,6 +496,7 @@ pub struct AccountAsset {
         selection = [
             ("linear", "Straight Line"),
             ("degressive", "Declining Balance"),
+            ("none", "No Depreciation"),
         ],
         required = true,
         default = "linear",
@@ -1148,6 +1150,7 @@ impl AccountAsset {
         let degressive = match method.as_str() {
             "linear" => false,
             "degressive" => true,
+            "none" => return Err(Error::user("This asset uses No Depreciation and has no depreciation board.")),
             other => {
                 return Err(Error::validation(format!(
                     "Unknown depreciation method '{other}'."
@@ -1226,7 +1229,8 @@ impl AccountAsset {
         let a_rows = tx
             .query(
                 "SELECT COALESCE(asset_type, 'normal')::text, COALESCE(state, 'draft')::text, \
-                        account_depreciation_id::int8, account_depreciation_expense_id::int8 \
+                        account_depreciation_id::int8, account_depreciation_expense_id::int8, \
+                        method::text, COALESCE(original_value,0), COALESCE(salvage_value,0) \
                  FROM account_asset WHERE id = $1 FOR UPDATE",
                 &[&aid],
             )
@@ -1256,12 +1260,25 @@ impl AccountAsset {
                 .invalidate_records(asset.as_records(), Some(&["state"]))
                 .await;
         }
-        if dep_acc.is_none() || exp_acc.is_none() {
-            return Err(Error::validation(
-                "Depreciable fixed assets require both an Accumulated Depreciation Account and a Depreciation Expense Account.",
-            ));
+        if arow.try_get::<_, String>(4).map_err(db)? == "none" {
+            if arow.try_get::<_, Decimal>(5).map_err(db)? <= Decimal::ZERO
+                || !arow.try_get::<_, Decimal>(6).map_err(db)?.is_zero()
+                || !depreciated(tx, aid).await?.is_zero()
+            {
+                return Err(Error::validation(
+                    "An asset with No Depreciation needs a positive cost and no salvage value or prior depreciation.",
+                ));
+            }
+            // Discard an earlier draft schedule if the method changed after Compute.
+            rebuild_board(tx, asset).await?;
+        } else {
+            if dep_acc.is_none() || exp_acc.is_none() {
+                return Err(Error::validation(
+                    "Depreciable fixed assets require both an Accumulated Depreciation Account and a Depreciation Expense Account.",
+                ));
+            }
+            Self::action_compute_depreciation_board(asset, tx).await?;
         }
-        Self::action_compute_depreciation_board(asset, tx).await?;
         tx.execute(
             "UPDATE account_asset SET state = 'open', write_uid = $2, \
                     write_date = now() AT TIME ZONE 'UTC' \
@@ -1352,8 +1369,6 @@ impl AccountAsset {
                 "Asset Original Value must be greater than zero to dispose.",
             ));
         }
-        let dep_acc = dep_acc
-            .ok_or_else(|| Error::validation("Asset has no Accumulated Depreciation account."))?;
         let dep_agg = tx
             .query(
                 "SELECT COALESCE(SUM(amount), 0), MAX(depreciation_date) \
@@ -1443,6 +1458,8 @@ impl AccountAsset {
 
         // Dr Accumulated Depreciation (if any)
         if !accum_dep.is_zero() {
+            let dep_acc = dep_acc
+                .ok_or_else(|| Error::validation("Asset has no Accumulated Depreciation account."))?;
             let mut dr_dep = RawVals::new();
             dr_dep.insert("move_id".into(), Cell::Id(move_id));
             dr_dep.insert("account_id".into(), Cell::Id(dep_acc));
