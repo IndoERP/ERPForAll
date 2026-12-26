@@ -326,6 +326,14 @@ async fn disabling_a_previously_enabled_feature_refuses_the_workflow() {
     h.cleanup().await.unwrap();
 }
 
+async fn allocation_while_locked(tx: &mut Transaction, run: &Records, company: i64, action: &str) {
+    let error = tx.savepoint(async |tx| {
+        tx.execute("UPDATE res_company SET fiscalyear_lock_date='2026-06-30' WHERE id=$1", &[&company]).await?;
+        run.call::<(), ()>(tx, action, ()).await
+    }).await.unwrap_err();
+    assert!(error.message().contains("Cannot change the cost allocation") && error.message().contains("locked"), "{error}");
+}
+
 #[tokio::test]
 async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
     let h = harness().await;
@@ -723,6 +731,7 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
     assert!(error.message().contains("within the allocation period"), "{error}");
     assert!(run.related(&mut tx, "line_ids").await.unwrap().is_empty());
     run.write(&mut tx, RawVals::new().set_cell("posting_date", period_end)).await.unwrap();
+    allocation_while_locked(&mut tx, &run, co_a, "action_execute_allocation").await;
     run.call::<(), ()>(&mut tx, "action_execute_allocation", ())
         .await
         .unwrap();
@@ -785,6 +794,7 @@ async fn multicompany_cost_center_isolation_locks_and_skf_allocation() {
     );
 
     // Reverse allocation -> sender back to -2000, receivers back to 0.
+    allocation_while_locked(&mut tx, &run, co_a, "action_reverse_allocation").await;
     run.call::<(), ()>(&mut tx, "action_reverse_allocation", ())
         .await
         .unwrap();

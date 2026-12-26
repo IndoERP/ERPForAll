@@ -364,6 +364,27 @@ pub async fn validate_center_for_commitment(
 #[extend(AccountCostAllocationRun, addon = "account", inherit = [crate::feature_gates::AccountingFeatureMixin])]
 pub struct CostAllocationRunBudgetHook {}
 
+async fn check_allocation_period(
+    tx: &mut Transaction,
+    this: &RecordSet<AccountCostAllocationRun>,
+) -> Result<()> {
+    use crate::locking::{JournalClass, LockCheck, LockVerdict, TaxImpact, check_lock_dates};
+    let run = this.ensure_one()?;
+    run.as_records().check_access(tx, erp_sdk::Operation::Write).await?;
+    let company = run.get(tx, AccountCostAllocationRun::COMPANY_ID).await?
+        .ok_or_else(|| Error::validation("Select an allocation company."))?.get();
+    let date = run.get(tx, AccountCostAllocationRun::POSTING_DATE).await?
+        .ok_or_else(|| Error::validation("Select an allocation posting date."))?;
+    let check = LockCheck::new(company, date, JournalClass::Other, TaxImpact::None)?;
+    crate::fiscal::ensure::ensure_for_rows(tx, run.env(), &[(company, date)]).await?;
+    for verdict in check_lock_dates(tx, &[check]).await? {
+        if let LockVerdict::Refused(reason) = verdict {
+            return Err(Error::user(format!("Cannot change the cost allocation. {reason}")));
+        }
+    }
+    Ok(())
+}
+
 #[methods(AccountCostAllocationRun, addon = "account")]
 impl CostAllocationRunBudgetHook {
     #[method(override)]
@@ -375,6 +396,7 @@ impl CostAllocationRunBudgetHook {
         crate::require_feature(tx, crate::COST_CENTER_GROUP).await?;
         let run_ids = this.as_records().ids();
         tx.savepoint(async |tx| {
+            check_allocation_period(tx, this).await?;
             sup.call(tx, this.as_records(), ()).await?;
             refresh_budgets_for_allocation_runs(tx, &run_ids, None).await
         })
@@ -390,6 +412,7 @@ impl CostAllocationRunBudgetHook {
         crate::require_feature(tx, crate::COST_CENTER_GROUP).await?;
         let run_ids = this.as_records().ids();
         tx.savepoint(async |tx| {
+            check_allocation_period(tx, this).await?;
             let pre_targets = read_allocation_run_budget_targets(tx, &run_ids).await?;
             sup.call(tx, this.as_records(), ()).await?;
             refresh_budgets_for_allocation_runs(tx, &run_ids, Some(pre_targets)).await
