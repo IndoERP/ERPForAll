@@ -519,8 +519,13 @@ export async function restaurantTerminal(
         if (ac.signal.aborted || disposed) return;
       }
       const checkIds = checks.map(c => c.id);
-      const latestTickets = checkIds.length
-        ? await restApi.listTickets(register.company_id[0], { checkIds }, ac.signal) : [];
+      const company = register.company_id[0];
+      const [pending, served] = checkIds.length ? await Promise.all([
+        restApi.listTickets(company, { checkIds, states: ["sent", "ready"] }, ac.signal),
+        restApi.listTickets(company, { checkIds, states: ["served"] }, ac.signal),
+      ]) : [[], []] as const;
+      // A ticket can become served between the two reads.
+      const latestTickets = [...new Map([...pending, ...served].map(tk => [tk.id, tk])).values()];
       if (ac.signal.aborted || disposed) return;
       const sent = latestTickets.filter(tk => tk.state === "sent").map(tk => tk.id);
       const arrived = sent.filter(id => knownSentTicketIds && !knownSentTicketIds.has(id)).length;

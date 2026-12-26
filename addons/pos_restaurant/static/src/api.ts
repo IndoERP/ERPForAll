@@ -381,19 +381,32 @@ export class RestaurantApi {
     if (options.states && options.states.length > 0) {
       domain.push(["state", "in", [...options.states]]);
     }
-    const raw = await this.rpc.call(
-      "pos.restaurant.ticket",
-      "search_read",
-      {
-        domain,
-        fields: ["id", "check_id", "line_id", "station_id", "course", "qty", "cancelled_qty", "note", "state", "create_date"],
-        order: "id asc",
-        limit: 500,
-        context: this.ctx(companyId),
-      },
-      { background: true, ...(signal ? { signal } : {}) },
-    );
-    return asArray(raw, "pos.restaurant.ticket", 500).map((row, i) => {
+    // Keep only the latest page of served tickets on the board. Read every
+    // outstanding ticket, even when the queue changes between pages.
+    const recent = options.states?.length === 1 && options.states[0] === "served";
+    const rows: unknown[] = [];
+    let after = 0;
+    for (;;) {
+      const raw = await this.rpc.call(
+        "pos.restaurant.ticket",
+        "search_read",
+        {
+          domain: after ? [...domain, ["id", ">", after]] : domain,
+          fields: ["id", "check_id", "line_id", "station_id", "course", "qty", "cancelled_qty", "note", "state", "create_date"],
+          order: recent ? "id desc" : "id asc",
+          limit: 500,
+          context: this.ctx(companyId),
+        },
+        { background: true, ...(signal ? { signal } : {}) },
+      );
+      const page = asArray(raw, "pos.restaurant.ticket", 500);
+      rows.push(...page);
+      if (recent || page.length < 500) break;
+      const last = asPositiveId(asObject(page[499], "ticket")["id"], "ticket.id");
+      if (last <= after) throw new Error("Kitchen ticket page did not advance.");
+      after = last;
+    }
+    return rows.map((row, i) => {
       const r = asObject(row, `ticket[${i}]`);
       const st = str(r["state"]);
       if (!["sent", "ready", "served", "cancelled"].includes(st)) {

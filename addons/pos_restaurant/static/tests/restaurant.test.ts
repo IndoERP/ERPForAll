@@ -423,8 +423,14 @@ async function diningRoom(answers: Answers = {}, userId = 5) {
     },
     "pos.restaurant.check/read": body => checks.filter(c => c["id"] === (body["ids"] as number[])[0]),
     "pos.restaurant.line/search_read": body => lines.filter(l => (l["check_id"] as unknown[])[0] === wanted(body, "check_id")),
-    "pos.restaurant.ticket/search_read": body =>
-      tickets.filter(tk => (wanted(body, "line_id.check_id") as unknown[]).includes((tk["check_id"] as unknown[])[0])),
+    "pos.restaurant.ticket/search_read": body => {
+      const states = wanted(body, "state") as unknown[] | undefined;
+      const after = Number(wanted(body, "id") ?? 0);
+      const page = tickets.filter(tk => (wanted(body, "line_id.check_id") as unknown[]).includes((tk["check_id"] as unknown[])[0])
+        && (!states || states.includes(tk["state"])) && Number(tk["id"]) > after);
+      if (body["order"] === "id desc") page.reverse();
+      return page.slice(0, Number(body["limit"]));
+    },
     ...answers,
   };
   const fetcher = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -497,6 +503,21 @@ test("A takeaway register without a station explains how to enable ordering", as
   await room.press("Add Item");
   expect(room.host.textContent).toContain("Ask a Retail Manager to add a Preparation Station for this register.");
   expect(room.calls.some(call => call.path.endsWith("add_item_v1"))).toBe(false);
+  room.handle!.dispose();
+});
+
+test("The kitchen pages past a busy queue and limits only served history", async () => {
+  const room = await diningRoom();
+  room.check(40, "Meja 01", [10, "Meja 01"]);
+  room.line(411, [40, "Meja 01"], rice, kitchen, "1");
+  await room.start();
+  for (let i = 1; i <= 501; i++) room.ticket(i, room.lines[0]!, { state: "served" });
+  for (let i = 502; i <= 1002; i++) room.ticket(i, room.lines[0]!);
+  await room.refresh();
+  expect(room.host.querySelector('[aria-live="polite"]')!.textContent).toBe("New kitchen tickets: 501");
+  const pages = room.calls.filter(call => call.path.endsWith("ticket/search_read")).map(call => call.body);
+  expect(pages.find(body => body["order"] === "id desc")!["domain"]).toContainEqual(["state", "in", ["served"]]);
+  expect(pages.at(-1)!["domain"]).toContainEqual(["id", ">", 1001]);
   room.handle!.dispose();
 });
 
