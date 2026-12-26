@@ -126,6 +126,19 @@ async fn order_with_product(
 }
 
 /// An internal user whose only group is Inventory user: no Sales rights.
+/// Switch on Multiple locations and Advanced routes, as Inventory Settings does.
+async fn advanced_routes(tx: &mut Transaction, company: i64) {
+    let env = tx.env().with_company(company).unwrap();
+    for group in [
+        "stock.group_stock_multi_locations",
+        "stock.group_stock_adv_location",
+    ] {
+        erp_addon_base::ir_config_setting::toggle_group(&env, tx, group, true)
+            .await
+            .unwrap();
+    }
+}
+
 async fn stock_user(tx: &mut Transaction, login: &str) -> i64 {
     let company = xmlid(tx, "base", "main_company").await;
     let group = xmlid(tx, "stock", "group_stock_user").await;
@@ -768,6 +781,15 @@ fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
             .await
             .unwrap();
         let warehouse_id = warehouse.ids()[0];
+        // The second warehouse ships in two steps.
+        advanced_routes(&mut tx, world.company).await;
+        warehouse
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("delivery_steps", Cell::Str("pick_ship".into())),
+            )
+            .await
+            .unwrap();
         let operation = many2one(&mut tx, &warehouse, "out_type_id").await.unwrap();
         let goods = product(&mut tx, "Warehouse choice goods", "consu").await;
         let (order_id, _, reference) =
@@ -790,6 +812,11 @@ fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
         );
         assert_eq!(text(&mut tx, &order, "state").await, "draft");
         assert_eq!(transfers(&mut tx, &reference).await, 0);
+        assert_eq!(
+            offered_warehouses(&mut tx, world.company).await,
+            [original, warehouse_id],
+            "the quotation offers every warehouse that can ship"
+        );
         write(
             &mut tx,
             &order,
@@ -821,8 +848,9 @@ fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
         );
         let row = tx
             .query(
-                "SELECT picking_type_id FROM stock_picking WHERE origin = $1",
-                &[&reference],
+                "SELECT p.picking_type_id FROM stock_picking p
+                 JOIN sale_stock_delivery_link l ON l.picking_id = p.id WHERE l.order_id = $1",
+                &[&order_id],
             )
             .await
             .unwrap();
@@ -832,6 +860,55 @@ fn salesperson_selects_the_warehouse_when_configured_routes_are_ambiguous() {
         drop(tx);
         db.cleanup().await.unwrap();
     });
+}
+
+/// The warehouses that the sales order form lists for a quotation of `company`, by id.
+async fn offered_warehouses(tx: &mut Transaction, company: i64) -> Vec<i64> {
+    use erp_sdk::expr::{EvalContext, ExprValue, eval_ast, wire::ValidatedAst};
+    use serde_json::json;
+
+    fn plain(value: &ExprValue) -> serde_json::Value {
+        match value {
+            ExprValue::Bool(value) => json!(value),
+            ExprValue::Int(value) => json!(value),
+            ExprValue::Str(value) => json!(value),
+            ExprValue::List(items) | ExprValue::Tuple(items) => items.iter().map(plain).collect(),
+            other => panic!("a warehouse domain holds {other:?}"),
+        }
+    }
+
+    let form = erp_addon_web::metadata_test_support::test_get_views(
+        &tx.env(),
+        tx,
+        "sale.order",
+        vec![Value::list([Value::False, Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    let form = serde_json::to_value(form).unwrap();
+    let field = form["views"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["field"]["name"] == "warehouse_id")
+        .expect("the form shows the warehouse");
+    let domain = serde_json::to_vec(&field["options"]["domain"]).unwrap();
+    let domain = eval_ast(
+        ValidatedAst::from_json(&domain).unwrap().as_expr(),
+        &EvalContext::standard().with_var("company_id", ExprValue::Int(company)),
+    )
+    .unwrap();
+    let mut offered = tx
+        .env()
+        .records("stock.warehouse")
+        .unwrap()
+        .search(tx, &erp_sdk::Domain::from_json(&plain(&domain)).unwrap())
+        .await
+        .unwrap()
+        .ids();
+    offered.sort_unstable();
+    offered
 }
 
 #[test]
