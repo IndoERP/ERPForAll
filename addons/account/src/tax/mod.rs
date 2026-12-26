@@ -19,6 +19,7 @@ use erp_sdk::ValueMap;
 use erp_sdk::prelude::*;
 pub use group::AccountTaxGroup;
 pub use repartition::AccountTaxRepartitionLine;
+use std::collections::BTreeSet;
 
 /// The refusal of a duplicate tax name (K2), our own wording. The index message in the
 /// model attribute below repeats it word for word; the pre-check adds one line per duplicate.
@@ -137,11 +138,12 @@ pub struct AccountTax {
     /// Jurisdiction code.
     #[field(char, related = "country_id.code")]
     pub country_code: Option<Arc<str>>,
-    /// Canonical owned lines for both document kinds.
+    /// Canonical owned lines for both document kinds; a copy of the tax repeats them.
     #[field(
         one2many,
         comodel = "account.tax.repartition.line",
-        inverse_name = "tax_id"
+        inverse_name = "tax_id",
+        copy = true
     )]
     pub repartition_line_ids: Vec<RecId>,
     /// Invoice distribution.
@@ -173,7 +175,7 @@ pub struct AccountTax {
     #[field(boolean, compute = "_compute_is_used")]
     pub is_used: bool,
     /// Internal row-version fence for concurrent distribution edits; not operator configuration.
-    #[field(integer, readonly = true)]
+    #[field(integer, readonly = true, copy = false)]
     pub repartition_serial: i32,
     /// Positions in which this tax is available.
     #[field(
@@ -184,13 +186,14 @@ pub struct AccountTax {
         column2 = "account_fiscal_position_id"
     )]
     pub fiscal_position_ids: Vec<RecId>,
-    /// Source taxes replaced by this tax.
+    /// Source taxes replaced by this tax. A copy replaces nothing until somebody says so.
     #[field(
         many2many,
         comodel = "account.tax",
         relation = "account_tax_alternatives",
         column1 = "dest_tax_id",
-        column2 = "src_tax_id"
+        column2 = "src_tax_id",
+        copy = false
     )]
     pub original_tax_ids: Vec<RecId>,
     /// Inverse replacement relation, derived from the same relation table.
@@ -200,7 +203,8 @@ pub struct AccountTax {
         relation = "account_tax_alternatives",
         column1 = "src_tax_id",
         column2 = "dest_tax_id",
-        readonly = true
+        readonly = true,
+        copy = false
     )]
     pub replacing_tax_ids: Vec<RecId>,
     /// A global tax or a tax belonging to its company's domestic position.
@@ -276,6 +280,57 @@ impl AccountTax {
             crate::fpos::tax_line::validate(tx, &[], &records.ids()).await?;
         }
         guard.validate(tx, records.env()).await
+    }
+    /// A copy gets a name of its own, because active taxes of one kind may not share a name.
+    #[method(override)]
+    async fn copy_data(
+        this: &RecordSet<AccountTax>,
+        tx: &mut Transaction,
+        defaults: Option<ValueMap>,
+        sup: Super,
+    ) -> Result<Vec<Option<ValueMap>>> {
+        let named = defaults.as_ref().is_some_and(|v| v.contains_key("name"));
+        let mut copies: Vec<Option<ValueMap>> =
+            sup.call(tx, this.as_records(), (defaults,)).await?;
+        if named {
+            return Ok(copies);
+        }
+        tx.flush().await?;
+        for values in copies.iter_mut().flatten() {
+            let Some(Value::Map(names)) = values.get("name") else {
+                return Err(Error::invariant("A copied tax has no translated name."));
+            };
+            let source = match names.get("en_US") {
+                Some(Value::Str(name)) => name.to_string(),
+                other => return Err(Error::invariant(format!("Invalid tax name: {other:?}"))),
+            };
+            let taken = tx
+                .query(
+                    "SELECT name->>'en_US' FROM account_tax WHERE starts_with(name->>'en_US', $1)",
+                    &[&format!("{source} (copy")],
+                )
+                .await?
+                .iter()
+                .map(|row| row.try_get(0))
+                .collect::<std::result::Result<BTreeSet<String>, _>>()
+                .map_err(|error| Error::db(format!("Naming a copied tax: {error}")))?;
+            let suffix = std::iter::once(" (copy)".to_owned())
+                .chain((2..).map(|n: u32| format!(" (copy {n})")))
+                .find(|suffix| !taken.contains(&format!("{source}{suffix}")))
+                .ok_or_else(|| Error::validation("No free name is left for a copied tax."))?;
+            let copied: ValueMap = names
+                .iter()
+                .map(|(language, name)| match name {
+                    Value::Str(name) => (
+                        language.clone(),
+                        Value::Str(format!("{name}{suffix}").into()),
+                    ),
+                    other => (language.clone(), other.clone()),
+                })
+                .collect();
+            values.insert("name".into(), Value::Map(Arc::new(copied)));
+        }
+        Ok(copies)
     }
     #[method(override)]
     async fn unlink(this: &RecordSet<AccountTax>, tx: &mut Transaction, sup: Super) -> Result<()> {

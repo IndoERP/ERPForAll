@@ -31,6 +31,8 @@ No standalone taxes or groups are installed: chart/localization packs supply jur
 
 The used probe is an overridable model method. A referencing addon must extend it before introducing a relation that makes a tax used. The delete guard calls it and advises archiving a used definition. The foundation has no move or reconciliation references, so real usage detection remains incomplete until the journal-item and reconciliation integrations extend it.
 
+For a new rate, copy the tax, change the copy and archive the old one. `copy` repeats the distribution and gives the copy a name of its own, such as `VAT 11% (copy)`; it does not copy the taxes that the original replaces.
+
 The audit trail records call identity, actor and targets through the existing core. Durable old/new repartition history belongs to the tax change-history integration and the core value-carrying change record. The current registry cannot track translated fields; translated tax-name capture is deferred explicitly. Do not claim tax change history from the foundation alone.
 
 <a id="installation-and-upgrade"></a>
