@@ -446,45 +446,6 @@ async fn terms(tx: &mut Transaction, contract: i64) -> (Cell, Cell) {
     )
 }
 
-/// Whether the employee form shows Restore Collaboration for an active or archived employee with
-/// or without a departure date.
-async fn restore_is_offered(tx: &mut Transaction, active: bool, left: bool) -> bool {
-    use erp_sdk::expr::{EvalContext, eval_ast, wire::ValidatedAst};
-    let views = erp_addon_web::metadata_test_support::test_get_views(
-        &tx.env(),
-        tx,
-        "hr.employee",
-        vec![Value::list([Value::False, Value::str("form")])],
-        32 * 1024 * 1024,
-    )
-    .await
-    .unwrap();
-    let form = serde_json::to_value(views).unwrap();
-    let button = form["views"][0]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|node| node["name"] == "action_cancel_departure")
-        .unwrap();
-    let hidden = serde_json::to_vec(&button["modifiers"]["invisible"]).unwrap();
-    let context = EvalContext::standard()
-        .with_var("active", active.into())
-        .with_var(
-            "departure_date",
-            if left {
-                "2026-06-30".into()
-            } else {
-                false.into()
-            },
-        );
-    !eval_ast(
-        ValidatedAst::from_json(&hidden).unwrap().as_expr(),
-        &context,
-    )
-    .unwrap()
-    .is_truthy()
-}
-
 /// The wizard archives the employee and ends the contracts on the departure date; restoring
 /// reactivates the employee, clears the departure and opens the contracts again. A wizard without
 /// a date is refused.
@@ -730,14 +691,6 @@ fn departure_registers_and_cancels() {
                 terms(&mut tx, renewal).await,
                 (Cell::Date(date(2027, 7, 31)), Cell::Str("running".into()))
             );
-        }
-        for (active, left, shown) in [
-            (true, false, false),
-            (true, true, true),
-            (false, true, true),
-            (false, false, true),
-        ] {
-            assert_eq!(restore_is_offered(&mut tx, active, left).await, shown);
         }
         tx.rollback().await.unwrap();
     });

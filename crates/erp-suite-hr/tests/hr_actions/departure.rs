@@ -181,6 +181,68 @@ fn an_officer_cannot_archive_the_linked_user() {
     });
 }
 
+/// Whether the employee form shows `uid` the Restore Collaboration button for `person`.
+async fn restore_is_offered(orm: &Orm, uid: i64, person: i64) -> bool {
+    use erp_sdk::expr::{EvalContext, eval_ast, wire::ValidatedAst};
+    let mut tx = orm.begin(erp_sdk::UserId::new(uid).unwrap()).await.unwrap();
+    let active = cell(&mut tx, "hr.employee", person, "active").await == Cell::Bool(true);
+    let departure = match cell(&mut tx, "hr.employee", person, "departure_date").await {
+        Cell::Date(day) => day.to_string().into(),
+        _ => false.into(),
+    };
+    let views = erp_addon_web::metadata_test_support::test_get_views(
+        &tx.env(),
+        &mut tx,
+        "hr.employee",
+        vec![Value::list([Value::False, Value::str("form")])],
+        32 * 1024 * 1024,
+    )
+    .await
+    .unwrap();
+    tx.rollback().await.unwrap();
+    let form = serde_json::to_value(views).unwrap();
+    let button = form["views"][0]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "action_cancel_departure")
+        .unwrap();
+    let hidden = serde_json::to_vec(&button["modifiers"]["invisible"]).unwrap();
+    let hidden = ValidatedAst::from_json(&hidden).unwrap();
+    let record = EvalContext::standard()
+        .with_var("active", active.into())
+        .with_var("departure_date", departure);
+    !eval_ast(hidden.as_expr(), &record).unwrap().is_truthy()
+}
+
+/// An officer withdraws the departure of somebody who still works, and restores an archived
+/// employee, with the button on the form.
+#[test]
+fn restore_collaboration_is_offered_while_a_departure_is_stored() {
+    run(|| async {
+        let (db, orm) = cloned_installed().await;
+        let (_, worker, officer, _, person) = attendance::people(&db, &orm).await;
+        for archive in [false, true] {
+            assert!(!restore_is_offered(&orm, officer, person).await);
+            let options = [("archive_employee", archive)];
+            let saved = wizard(&db, &orm, officer, person, &options).await;
+            confirm(&orm, officer, saved).await.unwrap();
+            assert_eq!(state(&orm, person, worker).await, (!archive, true, true));
+            assert!(restore_is_offered(&orm, officer, person).await);
+
+            let mut tx = orm
+                .begin(erp_sdk::UserId::new(officer).unwrap())
+                .await
+                .unwrap();
+            call(&mut tx, "hr.employee", person, "action_cancel_departure")
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(state(&orm, person, worker).await, (true, true, false));
+        }
+    });
+}
+
 /// Nobody archives their own account and the last administrator stays: the rules of users refuse
 /// with their own text and the employee is not archived either.
 #[test]
