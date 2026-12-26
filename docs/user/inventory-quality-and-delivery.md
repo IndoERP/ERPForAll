@@ -66,6 +66,7 @@ When a defect, supplier non-conformance, or packaging damage is discovered:
 * Configure barcode parsing rules (including GS1 application identifiers for GTIN, lot, and expiry) under **Settings → Reference Data → Barcode rules**.
 * A carton label finds the product whether the product card holds the number with 8, 12, 13 or 14 digits. The barcode of a packaging unit, such as a carton of 12, counts the pieces in it.
 * On a receipt, a scanned lot keeps the expiration date of its label.
+* **Cancel** on a barcode session takes its scanned quantities off the transfer again. Quantities of other sessions stay. A session from before this version cannot do that: check **Detailed Operations** after you cancel it.
 * To include machine-readable barcodes on printed transfer slips, invoices, or custom documents, see [Barcodes in Printed Reports](report-barcodes.md).
 
 <a id="troubleshooting"></a>
