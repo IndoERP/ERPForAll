@@ -2830,7 +2830,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "hr/employee.rs::write",
         1,
-        "Before a wage or contract date is written on an employee, reads only whether that employee has a contract that counts, which decides the refusal; nothing about the contract is returned.",
+        "After write access to the employee and before a wage or contract date is written on it, reads only whether that employee has a contract that counts, which decides the refusal; nothing about the contract is returned.",
     ),
     (
         "hr_payroll/workflow.rs::create",
@@ -2840,7 +2840,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "hr_payroll/workflow.rs::write",
         1,
-        "Before a user without a payroll or Compensation role links another user to an employee, compares the present link and looks whether the employee has a payslip; only refuses, returns nothing.",
+        "After write access to the employee and before a user without a payroll or Compensation role links another user to it, compares the present link and looks whether the employee has a payslip; only refuses, returns nothing.",
     ),
     (
         "hr_payroll/approval.rs::advance",

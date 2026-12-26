@@ -655,6 +655,7 @@ impl HrEmployee {
             .iter()
             .any(|field| vals.get(field).is_some_and(|value| *value != Cell::Null));
         if terms && !this.env().su() {
+            employees.check_access(tx, Operation::Write).await?;
             let system = this.with_env(this.env().sudo(true));
             let current = system.mapped(tx, HrEmployee::CURRENT_VERSION_ID).await?;
             if current.iter().any(Option::is_some) {

@@ -148,6 +148,7 @@ impl Employee {
                 )
                 .await?
         {
+            this.as_records().check_access(tx, Operation::Write).await?;
             let system = env.sudo(true);
             let mut relinked = Vec::new();
             for employee in system.records("hr.employee")?.browse(this.ids())?.iter() {

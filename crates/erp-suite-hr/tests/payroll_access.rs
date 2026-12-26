@@ -858,6 +858,26 @@ async fn check() {
         .get(0);
     let outsiders = [&administrator, &junior];
     verify_linked_user(&service, outsiders, &officer, paid_employee, own).await;
+    // whoever may not write the employee learns nothing about a contract or payslips
+    for vals in [
+        json!({"wage":"1"}),
+        json!({"user_id":administrator.subject().get()}),
+    ] {
+        let (status, reply) = call(
+            &service,
+            &me,
+            "hr.employee",
+            "write",
+            &json!({"ids":[paid_employee],"vals":vals}),
+        )
+        .await;
+        assert_eq!(status, 403, "{reply}");
+        let text = reply.to_string();
+        assert!(
+            !text.contains("Contract History") && !text.contains("payslips"),
+            "{text}"
+        );
+    }
     let mut tx = secured
         .begin_opts(erp_orm::BeginOptions::for_principal(officer.clone()))
         .await
