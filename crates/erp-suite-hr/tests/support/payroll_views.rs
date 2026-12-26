@@ -163,6 +163,7 @@ pub async fn check(db: &TestDb, orm: &Orm, modules: &[&str]) {
         "employee_id",
     )
     .await;
+    offers_leavers(&mut tx, "hr.payslip.run", &["form"], "employee_ids").await;
     if modules.contains(&"l10n_id_hr_payroll_bank") {
         for field in ["beneficiary_employee_id", "only_employee_id"] {
             offers_leavers(&mut tx, "hr.payroll.bank.export", &["form"], field).await;

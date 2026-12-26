@@ -242,6 +242,7 @@ pub async fn check(db: &TestDb, orm: &Orm, currency: i64) {
     an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
     departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
     a_new_contract_stays_on_the_payroll(tx, &office).await;
+    a_late_joiner_gets_a_regular_batch_of_their_own(tx, &office).await;
     a_line_outside_net_pay_keeps_its_fraction(tx, &office, &colleague).await;
     a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
     the_bank_file_names_everybody_it_leaves_out(tx, &office).await;
@@ -436,6 +437,72 @@ async fn a_new_contract_stays_on_the_payroll(tx: &mut Transaction, office: &Offi
         [Decimal::from(5_000_000), Decimal::from(6_000_000)]
     );
     assert!(paid(tx, &september, &contractor).await.is_empty());
+}
+
+/// The February batch is approved before the contract of a joiner is entered. A second regular
+/// batch pays only that person; one for everybody stays refused.
+async fn a_late_joiner_gets_a_regular_batch_of_their_own(tx: &mut Transaction, office: &Office) {
+    let pay = async |tx: &mut Transaction, chosen: &[&Records]| {
+        let batch = office.batch(tx, "regular", day(2, 1), day(2, 28)).await;
+        let chosen = chosen
+            .iter()
+            .map(|person| RecId::from_real(person.int().unwrap()).unwrap())
+            .collect();
+        batch
+            .write(
+                tx,
+                RawVals::new().set_commands("employee_ids", [Command::Set(chosen)]),
+            )
+            .await
+            .unwrap();
+        batch
+    };
+    let regular = pay(tx, &[]).await;
+    compute(tx, &regular).await;
+    regular
+        .call::<_, ()>(tx, "action_approve", ())
+        .await
+        .unwrap();
+
+    let joiner = office.person(tx, "February joiner").await;
+    let late = pay(tx, &[&joiner]).await;
+    let error = refused(tx, &late).await;
+    assert!(
+        error.contains("February joiner") && error.contains("Only these employees"),
+        "{error}"
+    );
+    office
+        .contract(tx, &joiner, day(2, 1), Some(day(2, 28)), 10_000_000)
+        .await;
+    let everybody = pay(tx, &[]).await;
+    compute(tx, &everybody).await;
+    let error = tx
+        .savepoint(async |tx| everybody.call::<_, ()>(tx, "action_approve", ()).await)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("already covers these employee dates"),
+        "{error}"
+    );
+    // the last pay of somebody who was archived in the meantime
+    joiner
+        .write(tx, RawVals::new().set_cell("active", Cell::Bool(false)))
+        .await
+        .unwrap();
+    compute(tx, &late).await;
+    assert_eq!(late.related(tx, "slip_ids").await.unwrap().len(), 1);
+    assert_eq!(paid(tx, &late, &joiner).await, [Decimal::from(10_000_000)]);
+    late.call::<_, ()>(tx, "action_approve", ()).await.unwrap();
+    let error = tx
+        .savepoint(async |tx| {
+            let vals = RawVals::new().set_commands("employee_ids", [Command::Clear]);
+            late.write(tx, vals).await
+        })
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Only draft"), "{error}");
 }
 
 /// Only what goes into net pay is rounded to whole rupiah. An entry of 2.5 hours stays 2.5 for the

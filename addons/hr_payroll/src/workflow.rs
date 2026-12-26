@@ -338,6 +338,13 @@ async fn employee_names(tx: &mut Transaction, env: &Env, domain: Json) -> Result
     }
     Ok((!found.is_empty()).then_some(names))
 }
+fn narrow(domain: &mut Json, condition: Json) -> Result<()> {
+    domain
+        .as_array_mut()
+        .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
+        .push(condition);
+    Ok(())
+}
 /// A contract without a salary structure is outside payroll. When it follows or overlaps a contract
 /// of the same employee with a structure, the field was forgotten and part of the pay would be
 /// missing. Somebody who left payroll earlier is not named.
@@ -347,21 +354,26 @@ async fn refuse_contracts_without_structure(
     company: i64,
     first: Date,
     last: Date,
+    chosen: &[i64],
 ) -> Result<()> {
+    let mut domain = json!([
+        ["company_id", "=", company],
+        ["state", "in", ["running", "expired"]],
+        ["date_start", "<=", last.to_string()],
+        ["payroll_structure_id", "=", false],
+        "|",
+        ["date_end", "=", false],
+        ["date_end", ">=", first.to_string()]
+    ]);
+    if !chosen.is_empty() {
+        narrow(&mut domain, json!(["employee_id", "in", chosen]))?;
+    }
     let mut unpaid = BTreeMap::<i64, Date>::new();
     for row in rows(
         tx,
         env,
         "hr.employee.version",
-        json!([
-            ["company_id", "=", company],
-            ["state", "in", ["running", "expired"]],
-            ["date_start", "<=", last.to_string()],
-            ["payroll_structure_id", "=", false],
-            "|",
-            ["date_end", "=", false],
-            ["date_end", ">=", first.to_string()]
-        ]),
+        domain,
         &["employee_id", "date_start"],
     )
     .await?
@@ -428,10 +440,11 @@ async fn load_contracts(
     ]);
     let scope = optional_id(header, "structure_id");
     if let Some(scope) = scope {
-        domain
-            .as_array_mut()
-            .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
-            .push(json!(["payroll_structure_id", "=", scope]));
+        narrow(&mut domain, json!(["payroll_structure_id", "=", scope]))?;
+    }
+    let chosen = run.related(tx, "employee_ids").await?.ids();
+    if !chosen.is_empty() {
+        narrow(&mut domain, json!(["employee_id", "in", chosen]))?;
     }
     let inputs = rows(
         tx,
@@ -452,13 +465,10 @@ async fn load_contracts(
             .iter()
             .map(|row| id(row, "employee_id"))
             .collect::<Result<BTreeSet<_>>>()?;
-        domain
-            .as_array_mut()
-            .ok_or_else(|| Error::invariant("Invalid payroll filter."))?
-            .push(json!(["employee_id", "in", corrected]));
+        narrow(&mut domain, json!(["employee_id", "in", corrected]))?;
     }
     if scope.is_none() && !adjustment {
-        refuse_contracts_without_structure(tx, run.env(), company, first, last).await?;
+        refuse_contracts_without_structure(tx, run.env(), company, first, last, &chosen).await?;
     }
     let mut pay = Vec::new();
     let mut open_ended = BTreeSet::new();
@@ -505,6 +515,17 @@ async fn load_contracts(
             net: Decimal::ZERO,
             lines: Vec::new(),
         });
+    }
+    // An adjustment leaves out everybody without an input anyway.
+    if !chosen.is_empty() && !adjustment {
+        let paid = pay.iter().map(|p| p.employee).collect::<BTreeSet<_>>();
+        let missing: Vec<_> = chosen.iter().filter(|id| !paid.contains(id)).collect();
+        let missing = json!([["id", "in", missing], ["active", "in", [true, false]]]);
+        if let Some(names) = employee_names(tx, run.env(), missing).await? {
+            return Err(Error::validation(format!(
+                "These employees have no contract for this batch: {names}. Check the dates and the Salary structure in Contract History, or remove them from Only these employees."
+            )));
+        }
     }
     if pay.is_empty() {
         return Err(Error::validation(
@@ -1229,6 +1250,7 @@ impl Run {
                 "date_from",
                 "date_to",
                 "structure_id",
+                "employee_ids",
                 "kind",
                 "input_ids",
             ]

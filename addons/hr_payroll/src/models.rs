@@ -116,6 +116,19 @@ pub struct Run {
         check_company
     )]
     pub structure_id: Option<RecId>,
+    /// Empty means everybody. Archived people stay in the choice, because somebody who left can
+    /// still have a last payslip due, and an unseen choice would pay everybody.
+    #[field(
+        many2many,
+        comodel = "hr.employee",
+        relation = "hr_payslip_run_employee_rel",
+        column1 = "run_id",
+        column2 = "employee_id",
+        context = [("active_test", false)],
+        check_company,
+        string = "Only these employees"
+    )]
+    pub employee_ids: Vec<RecId>,
     #[field(selection, selection = [("draft","Draft"),("computed","Computed"),("approved","Approved")], required, default = "draft")]
     pub state: Option<Arc<str>>,
     #[field(one2many, comodel = "hr.payslip.input", inverse_name = "run_id")]
