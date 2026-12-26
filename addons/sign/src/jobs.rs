@@ -377,6 +377,7 @@ async fn prepare_email(
         relay,
         Envelope {
             html: None,
+            unsubscribe: None,
             recipient: address,
             reply_to: None,
             subject: subject.to_owned(),

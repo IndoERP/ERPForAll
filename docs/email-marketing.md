@@ -1,6 +1,6 @@
 # Email marketing
 
-Install Email Marketing and configure the company's outbound SMTP relay and the server's public HTTPS origin. Give campaign operators the **Email Marketing** role. **Read Campaign Performance** lets a reporting user read daily campaign totals in their allowed companies. Contacts, email addresses and individual delivery events require the campaign operator role.
+Install Email Marketing and configure the company's outbound SMTP relay and the server's public HTTPS origin. Let the relay sign outgoing email with DKIM for the sender's domain, including the `List-Unsubscribe` and `List-Unsubscribe-Post` headers. Large mailbox providers require this from senders of many messages. Give campaign operators the **Email Marketing** role. **Read Campaign Performance** lets a reporting user read daily campaign totals in their allowed companies. Contacts, email addresses and individual delivery events require the campaign operator role.
 
 ## Prepare and send a campaign
 
@@ -19,7 +19,7 @@ Install Email Marketing and configure the company's outbound SMTP relay and the 
 
 Open **Email Marketing → Performance**. Use List for the source records, Pivot for totals, or Graph to compare trends. With `web_grid` installed, `mass_mailing_grid` adds **Period Grid**. Filter to one company and campaign, then compare the four read-only metrics across days. The [workspace guide](workspace.md#compare-periods) covers setup and permissions.
 
-**Performance** counts each recipient's first send, tracked open, click and unsubscribe for that campaign on the company's calendar day of the event. Sent means the relay accepted the email. An open records a request for the image in the HTML version. Image blocking, mail proxies and link scanners affect open and click counts. Individual recipient records also retain cumulative open and click counts. Every delivery includes a recipient-specific opt-out link. The recipient confirms the withdrawal for that list. The link of an older email also withdraws a consent that was renewed later. Merely opening the confirmation page leaves consent intact.
+**Performance** counts each recipient's first send, tracked open, click and unsubscribe for that campaign on the company's calendar day of the event. Sent means the relay accepted the email. An open records a request for the image in the HTML version. Image blocking, mail proxies and link scanners affect open and click counts. Individual recipient records also retain cumulative open and click counts. Every delivery includes a recipient-specific opt-out link. The recipient confirms the withdrawal for that list. The email also names this link in its unsubscribe headers, so many mail programs show their own unsubscribe button, which records the withdrawal at once. The link of an older email also withdraws a consent that was renewed later. Merely opening the confirmation page leaves consent intact.
 
 ## Subscribe through a website
 

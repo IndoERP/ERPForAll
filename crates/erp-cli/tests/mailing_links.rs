@@ -155,6 +155,24 @@ fn recipients_unsubscribe_and_follow_links_that_carry_added_parameters() {
             ),
             1
         );
+
+        // A mail program posts its one-click request itself, without an origin or a form page.
+        runtime
+            .block_on(
+                native.client.batch_execute(
+                    "UPDATE mailing_contact SET consent=true,unsubscribed_at=NULL",
+                ),
+            )
+            .unwrap();
+        let recorded = native_http::request(
+            native.port,
+            "POST",
+            &format!("/erp/mailing/u/{OPT_OUT}"),
+            &[("content-type", "application/x-www-form-urlencoded")],
+            "List-Unsubscribe=One-Click",
+        );
+        assert_eq!(recorded.status, 200, "{}", recorded.body);
+        assert_eq!(number(subscribed), 0);
         drop(observer);
     });
 }

@@ -3,7 +3,7 @@
 
 mod worker;
 pub(crate) use worker::link_kind;
-pub use worker::{Delivery, Envelope, PreparedSender, Transport, TransportService};
+pub use worker::{Delivery, Envelope, Prepared, PreparedSender, Transport, TransportService};
 
 use erp_sdk::jobs::EnqueueRequest;
 use erp_sdk::prelude::*;
