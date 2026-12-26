@@ -58,10 +58,13 @@ bill, up to the document total. An advance whose goods are still to be billed is
 available. The error names the largest possible amount. On a purchase order select
 **Bill goods with deduction** in **Register Deposit** to override the default. Post the advance
 before posting a document that consumes it. If the advance was deleted, cancelled or credited,
-cancel that document and create it again. A fully covered goods bill may have zero due.
-Cancel an edited advance and recreate it from its order. Cancelled advances release
-their order limit and cannot be reset to draft. When tax rounding leaves a residual
-on final settlement, adjust the partial deductions before posting.
+cancel that document and create it again. A fully covered goods document may have zero due; it
+is paid when it is posted. Cancel an edited advance and recreate it from its order. Cancelled
+advances release their order limit and cannot be reset to draft.
+
+The tax is rounded on each document. The deduction that uses the rest of an advance takes
+exactly its open gross and untaxed amounts, so the advance account ends at zero. To reach both
+amounts it can have a few small extra **Advance applied** lines, such as 0.05.
 Order advances do not carry product or receipt quantities. Direct purchase line associations
 remain exclusive to goods, so receipt valuation and matching use only those lines.
 
