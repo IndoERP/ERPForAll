@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Plan parents first, then net all of each component's requirements in date order.
 //! Stock and future receipts are consumed once, even when two parents share a component.
-use erp_sdk::prelude::*;
+use erp_sdk::{
+    money::{Increment, RoundingMode},
+    prelude::*,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub type Product = i64;
@@ -48,6 +51,8 @@ pub struct Ingredient {
 pub struct Inputs {
     /// Nothing can be started, ordered or used before this day.
     pub today: Day,
+    /// Decimals of a quantity that can be posted.
+    pub digits: u32,
     pub rules: BTreeMap<Product, Rule>,
     pub revisions: BTreeMap<i64, Revision>,
     pub balances: BTreeMap<Product, Decimal>,
@@ -105,6 +110,13 @@ impl Inputs {
             .checked_sub(lead)
             .ok_or_else(precision)?
             .max(self.today))
+    }
+    /// The quantity of a line in the precision with which a released order keeps it.
+    fn planned_qty(&self, line: &Ingredient, units: Decimal, batch: Decimal) -> Result<Decimal> {
+        let quantity = component_qty(line, units, batch)?;
+        Ok(Increment::from_places(self.digits)?
+            .quantize(quantity, RoundingMode::HalfAwayFromZero)?
+            .max(Decimal::new(1, self.digits)))
     }
     fn effective_revision(&self, product: Product, day: Day) -> Result<Option<i64>> {
         let mut choices = self.revisions.iter().filter(|(_, r)| {
@@ -165,15 +177,16 @@ impl Inputs {
             }
             path.push(id);
             for line in &revision.lines {
-                let qty = component_qty(line, units, revision.batch)?;
                 if let Some(child) = line.phantom {
                     if self.revisions.get(&child).map(|r| r.product) != Some(line.product) {
                         return Err(Error::validation(
                             "The phantom revision does not match its component.",
                         ));
                     }
+                    let qty = component_qty(line, units, revision.batch)?;
                     pending.push((child, qty, path.clone()));
                 } else {
+                    let qty = self.planned_qty(line, units, revision.batch)?;
                     let value = amounts.entry(line.product).or_default();
                     *value = value.checked_add(qty).ok_or_else(precision)?;
                 }
@@ -189,7 +202,7 @@ impl Inputs {
         revision
             .secondary
             .iter()
-            .map(|line| Ok((line.product, component_qty(line, units, revision.batch)?)))
+            .map(|line| Ok((line.product, self.planned_qty(line, units, revision.batch)?)))
             .collect()
     }
     fn product_order(&self) -> Result<Vec<Product>> {

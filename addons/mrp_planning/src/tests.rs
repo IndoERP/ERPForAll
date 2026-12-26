@@ -194,6 +194,37 @@ fn late_work_starts_today_with_the_recipe_of_today() {
     }
 }
 #[test]
+fn requirements_have_the_precision_of_a_released_order() {
+    // Three pieces take 1 kg, so ten take 3.33 kg. A trace of 0.001 kg can only be posted as 0.01.
+    for (stock, expected) in [(333, vec![]), (332, vec![Decimal::from(1000)])] {
+        let mut x = Inputs {
+            digits: 2,
+            ..Inputs::default()
+        };
+        x.rules
+            .extend([(1, make(0, 1)), (2, buy(0, 1000)), (3, buy(0, 1))]);
+        x.rules.get_mut(&3).unwrap().lot = Decimal::new(1, 2);
+        x.needs.insert(1, vec![demand(5, 10, 1)]);
+        let trace = Ingredient {
+            qty: Decimal::new(1, 3),
+            fixed: true,
+            ..ingredient(3, 1)
+        };
+        x.revisions
+            .insert(7, bom(1, 3, vec![ingredient(2, 1), trace]));
+        x.balances.insert(2, Decimal::new(stock, 2));
+        let out = x.proposals().unwrap();
+        let of = |product| -> Vec<Decimal> {
+            out.iter()
+                .filter(|p| p.product == product)
+                .map(|p| p.qty)
+                .collect()
+        };
+        assert_eq!(of(2), expected);
+        assert_eq!(of(3), [Decimal::new(1, 2)]);
+    }
+}
+#[test]
 fn published_cycles_and_missing_supply_policy_are_explicit_errors() {
     let mut x = Inputs::default();
     x.rules.extend([(1, make(0, 1)), (2, make(0, 1))]);

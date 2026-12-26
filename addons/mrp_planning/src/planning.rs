@@ -174,8 +174,13 @@ pub(super) async fn inputs(
     selected: Option<&[Product]>,
 ) -> Result<Inputs> {
     tx.flush().await?;
+    let digits = env
+        .records("decimal.precision")?
+        .call(tx, "_precision_get", ("Product Unit".to_owned(),))
+        .await?;
     let mut x = Inputs {
         today: s.today.days(),
+        digits,
         ..Inputs::default()
     };
     let mut access = Visibility::new();
