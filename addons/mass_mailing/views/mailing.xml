@@ -4,7 +4,7 @@
   <record id="campaign_list" model="ir.ui.view">
     <field name="name">mailing.mailing.list</field><field name="model">mailing.mailing</field>
     <field name="arch" type="xml"><list string="Campaigns">
-      <field name="name"/><field name="list_id"/><field name="scheduled_at"/><field name="state" widget="badge"/><field name="failed_count"/><field name="company_id"/>
+      <field name="name"/><field name="list_id"/><field name="scheduled_at"/><field name="state" widget="badge"/><field name="stalled"/><field name="failed_count"/><field name="company_id"/>
     </list></field>
   </record>
   <record id="campaign_form" model="ir.ui.view">

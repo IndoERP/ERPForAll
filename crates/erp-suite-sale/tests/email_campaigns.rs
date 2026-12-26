@@ -413,6 +413,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
         )
         .await[0];
         tx.commit().await.unwrap();
+        drop(tx);
 
         // Every problem that would only fail later in the queue is refused at the button.
         refused(
@@ -430,6 +431,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
         refused(
             world.press(author, campaign, "action_schedule").await,
             "active tracked link",
@@ -442,6 +444,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
 
         // A second click changes nothing. A colleague stops the campaign and corrects it.
         for _ in 0..2 {
@@ -468,6 +471,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
 
         // The relay refuses every email: the operators see how many and why, and send them again.
         world
@@ -490,6 +494,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             );
         }
         tx.rollback().await.unwrap();
+        drop(tx);
         for button in ["action_schedule", "action_cancel"] {
             assert!(world.press(author, campaign, button).await.is_err());
         }
@@ -545,6 +550,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             copies.push(copy.ids()[0]);
         }
         tx.commit().await.unwrap();
+        drop(tx);
         let [stopped, resumed, _] = copies[..] else {
             panic!("three copies")
         };
@@ -583,6 +589,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
         assert_eq!(world.shown(resumed).await, ("scheduled".into(), true, 0));
         world
             .press(colleague, resumed, "action_schedule")
@@ -620,6 +627,7 @@ fn operators_check_cancel_resume_and_retry_a_campaign_themselves() {
             assert!(serde_json::to_string(&views).unwrap().contains(expected));
         }
         tx.rollback().await.unwrap();
+        drop(tx);
         world.db.cleanup().await.unwrap();
     });
 }
@@ -685,6 +693,7 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
         )
         .await[0];
         tx.commit().await.unwrap();
+        drop(tx);
 
         // The website form subscribes an address nobody asked before, never one that declined.
         let subscribe = async |email: &str| {
@@ -740,6 +749,7 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
+        drop(tx);
         world
             .press(world.author, campaign, "action_schedule")
             .await
@@ -760,6 +770,7 @@ fn consent_keeps_the_latest_decision_and_events_count_on_the_company_day() {
                 .unwrap();
         }
         tx.commit().await.unwrap();
+        drop(tx);
         assert_eq!(world.count(SUBSCRIBED, reader).await, 0);
         assert_eq!(
             world

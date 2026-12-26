@@ -11,7 +11,7 @@ Install Email Marketing and configure the company's outbound SMTP relay and the 
 ## Stop, correct or repeat a campaign
 
 - **Cancel Campaign** stops a scheduled campaign, also one that a colleague queued. It returns to draft if no recipient was queued yet, so you can correct it and queue it again. Otherwise it ends as **Cancelled** and emails that still wait are not sent.
-- **Sending stopped** means that the job ended before it reached every recipient. Select **Resume Sending** to continue with the remaining recipients. Nobody receives a campaign twice.
+- **Sending stopped** means that the job ended before it reached every recipient. Select **Resume Sending** to continue with the remaining recipients. Nobody receives a campaign twice. If it stops again, ask an administrator to check the background job.
 - **Failed deliveries** counts the emails that were not sent. **Recipients** shows the delivery status and the problem for each contact. Correct the cause, then select **Retry Failed**. Ask an administrator about a delivery with an uncertain outcome.
 - **Duplicate** creates a new draft with the same list, template and link, without the date. A queued or cancelled campaign cannot be queued again.
 
