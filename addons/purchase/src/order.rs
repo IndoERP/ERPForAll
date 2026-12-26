@@ -29,12 +29,13 @@ pub const NEW_NAME: &str = "New";
 /// What a confirmed order keeps: the terms it was approved with. The deadline too: it
 /// sets the day the company-currency total converts at, which the approval question reads.
 /// The vendor's reference is not among them: it arrives after the order was sent.
-pub const CONFIRMED_FIELDS: [&str; 5] = [
+pub const CONFIRMED_FIELDS: [&str; 6] = [
     "partner_id",
     "currency_id",
     "company_id",
     "date_order",
     "payment_term_id",
+    "requisition_id",
 ];
 
 /// The posted vendor bills of the orders (a linked bill is always a vendor bill: the source guard
@@ -353,6 +354,7 @@ pub struct PurchaseOrder {
     #[field(
         many2one,
         comodel = "purchase.requisition",
+        copy = false,
         check_company = true,
         ondelete = "set null",
         index = true,
@@ -388,6 +390,11 @@ pub struct PurchaseOrder {
 
 #[methods(PurchaseOrder, addon = "purchase")]
 impl PurchaseOrder {
+    #[constrains("requisition_id", "partner_id")]
+    async fn _check_agreement(this: &RecordSet<PurchaseOrder>, tx: &mut Transaction) -> Result<()> {
+        check_agreements(tx, this.as_records()).await
+    }
+
     /// Snapshot on changes to the order's pricing inputs, independently of later rate-table edits.
     #[compute(depends = ["currency_id", "company_id", "date_order"])]
     async fn _compute_currency_rate(
@@ -791,6 +798,7 @@ impl PurchaseOrder {
             return Ok(());
         };
         refuse_states(&heads, &["cancel"], "set to draft")?;
+        check_agreements(tx, &orders).await?;
         orders
             .write_base(
                 tx,
@@ -1314,6 +1322,42 @@ async fn protect_billed_identity(
         return Err(Error::validation(
             "A purchase order linked to a vendor bill must keep its supplier, currency and company.",
         ));
+    }
+    Ok(())
+}
+
+/// New references and reopened quotations must use an active agreement. Confirming a
+/// quotation already issued under the agreement is allowed after its deadline.
+async fn check_agreements(tx: &mut Transaction, orders: &Records) -> Result<()> {
+    let agreements = orders.related(tx, "requisition_id").await?;
+    if agreements.is_empty() {
+        return Ok(());
+    }
+    agreements.check_access(tx, Operation::Read).await?;
+    crate::requisition::touch_agreements(tx, &agreements.ids()).await?;
+    for order in orders.iter() {
+        let agreement = order.related(tx, "requisition_id").await?;
+        if agreement.is_empty() {
+            continue;
+        }
+        if !matches!(agreement.cell(tx, "state").await?, Cell::Str(s) if s.as_ref()=="confirmed") {
+            return Err(Error::validation("Select a confirmed purchase agreement."));
+        }
+        if matches!(agreement.cell(tx, "requisition_type").await?, Cell::Str(s) if s.as_ref()=="blanket_order")
+            && agreement.cell(tx, "vendor_id").await? != order.cell(tx, "partner_id").await?
+        {
+            return Err(Error::validation("The vendor must match the blanket order."));
+        }
+        let Cell::Id(company) = agreement.cell(tx, "company_id").await? else {
+            return Err(Error::invariant("Agreement has no company."));
+        };
+        let today = erp_addon_base::company_calendar::business_date(tx, company).await?;
+        if let Cell::Date(start) = agreement.cell(tx, "date_start").await? && start > today {
+            return Err(Error::validation(format!("The purchase agreement starts on {start}.")));
+        }
+        if let Cell::Date(end) = agreement.cell(tx, "date_end").await? && end < today {
+            return Err(Error::validation(format!("The purchase agreement expired on {end}.")));
+        }
     }
     Ok(())
 }

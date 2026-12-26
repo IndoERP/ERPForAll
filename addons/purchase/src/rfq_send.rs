@@ -343,8 +343,12 @@ impl PurchaseAlternativeWizard {
                 po_vals.insert("company_id".into(), Cell::Id(company_id));
                 po_vals.insert("currency_id".into(), origin.cell(tx, "currency_id").await?);
                 po_vals.insert("rfq_group_key".into(), Cell::Str(group_key.into()));
-                if let Cell::Id(req_id) = origin.cell(tx, "requisition_id").await? {
-                    po_vals.insert("requisition_id".into(), Cell::Id(req_id));
+                let agreement = origin.related(tx, "requisition_id").await?;
+                if !agreement.is_empty()
+                    && (matches!(agreement.cell(tx, "requisition_type").await?, Cell::Str(kind) if kind.as_ref() == "purchase_template")
+                        || agreement.cell(tx, "vendor_id").await? == Cell::Id(vendor_id))
+                {
+                    po_vals.insert("requisition_id".into(), Cell::Id(agreement.int()?));
                 }
                 if let Cell::Str(orig_name) = origin.cell(tx, "name").await? {
                     po_vals.insert(

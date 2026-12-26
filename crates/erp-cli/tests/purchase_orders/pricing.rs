@@ -1060,6 +1060,105 @@ fn a_price_that_nothing_proposes_again_stays() {
     });
 }
 
+async fn quotation_action(tx: &mut Transaction, record: &Records, action: &'static str) -> Records {
+    let Value::Json(result) = record.call(tx, action, ()).await.unwrap() else {
+        panic!("expected a quotation action");
+    };
+    record.env().records("purchase.order").unwrap().browse([result["res_id"].as_i64().unwrap()]).unwrap()
+}
+
+async fn alternative(tx: &mut Transaction, po: &Records, vendor: i64) -> Records {
+    let wizard = po.env().records("purchase.alternative.wizard").unwrap()
+        .create(tx, vec![RawVals::new()
+            .set_cell("origin_po_id", Cell::Id(po.ids()[0]))
+            .set_cell("partner_id", Cell::Id(vendor))
+            .set_cell("copy_products", Cell::Bool(true))])
+        .await.unwrap();
+    quotation_action(tx, &wizard, "action_create_alternative").await
+}
+
+#[test]
+fn blanket_orders_are_valid_for_one_vendor_and_only_the_remaining_quantities() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let env = tx.env().with_company(w.main).unwrap();
+        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
+        let eur = foreign(tx, w.main, "EUR", "2").await;
+        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
+            RawVals::new().set_cell("currency_id", Cell::Id(eur))
+                .set_commands("line_ids", [
+                    Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("20")).set_cell("price_unit", decimal("9"))),
+                    Command::Create(line_vals(w.k.bolt).set_cell("product_qty", decimal("2"))),
+                ]),
+        ]).await.unwrap();
+        let vendor = |id| RawVals::new().set_cell("vendor_id", Cell::Id(id));
+        let link = || RawVals::new().set_cell("requisition_id", Cell::Id(agreement.ids()[0]));
+        let (po, _) = draft(tx, &w, vec![line_vals(w.k.nut)]).await;
+        refused(write(tx, &po, link()).await, ErrorKind::Validation, &["confirmed"]);
+        refused(act(tx, &agreement, "action_confirm").await, ErrorKind::Validation, &["Vendor"]);
+        write(tx, &agreement, vendor(w.k.vendor)).await.unwrap();
+        refused(write(tx, &agreement, RawVals::new().set_commands("line_ids", [
+            Command::Create(line_vals(w.k.nut))
+        ])).await, ErrorKind::Validation, &["only once"]);
+        act(tx, &agreement, "action_confirm").await.unwrap();
+        refused(write(tx, &agreement, vendor(other)).await, ErrorKind::Validation, &["vendor_id"]);
+        refused(write(tx, &agreement, RawVals::new().set_cell("currency_id", Cell::Id(eur))).await, ErrorKind::Validation, &["currency_id"]);
+        let start = |date| RawVals::new().set_cell("date_start", date);
+        write(tx, &agreement, start(Cell::Date(Date::from_ymd(2099,1,1).unwrap()))).await.unwrap();
+        refused(agreement.call::<_, Value>(tx, "action_create_rfq", ()).await, ErrorKind::Validation, &["2099-01-01"]);
+        write(tx, &agreement, start(Cell::Null).set_cell("date_end", Cell::Date(Date::from_ymd(2000,1,1).unwrap()))).await.unwrap();
+        refused(write(tx, &po, link()).await, ErrorKind::Validation, &["2000-01-01"]);
+        write(tx, &agreement, RawVals::new().set_cell("date_end", Cell::Null)).await.unwrap();
+
+        let called = quotation_action(tx, &agreement, "action_create_rfq").await;
+        assert_eq!(cell(tx, &called, "currency_id").await, Cell::Id(eur));
+        refused(write(tx, &called, RawVals::new().set_cell("partner_id", Cell::Id(other))).await, ErrorKind::Validation, &["vendor"]);
+        let alt = alternative(tx, &called, other).await;
+        assert_eq!(cell(tx, &alt, "requisition_id").await, Cell::Null);
+        for action in ["action_done", "action_cancel"] {
+            refused(act(tx, &agreement, action).await, ErrorKind::Validation, &["open quotations"]);
+        }
+        refused(agreement.call::<_, Value>(tx, "action_create_rfq", ()).await, ErrorKind::Validation, &["No quantity"]);
+        let nut = lines_of(tx, &[w.main], &called).await.remove(0);
+        write(tx, &nut, quantity("5")).await.unwrap();
+        let second = quotation_action(tx, &agreement, "action_create_rfq").await;
+        let lines = lines_of(tx, &[w.main], &second).await;
+        assert_eq!(lines.len(), 1);
+        assert_eq!(num(tx, &lines[0], "product_qty").await, dec("15"));
+        act(tx, &second, "button_cancel").await.unwrap();
+        act(tx, &called, "button_confirm").await.unwrap();
+        refused(write(tx, &called, RawVals::new().set_cell("requisition_id", Cell::Null)).await, ErrorKind::Validation, &["requisition_id"]);
+        act(tx, &agreement, "action_done").await.unwrap();
+        refused(act(tx, &second, "button_draft").await, ErrorKind::Validation, &["confirmed"]);
+    });
+}
+
+#[test]
+fn a_call_for_tenders_can_issue_the_same_items_to_different_vendors() {
+    run(async {
+        let w = world().await;
+        let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
+        let tx = &mut tx;
+        let env = tx.env().with_company(w.main).unwrap();
+        let other = made(tx, w.main, "res.partner", RawVals::new().set_cell("name", text("Other supplier"))).await;
+        let agreement = env.records("purchase.requisition").unwrap().create(tx, vec![
+            RawVals::new()
+                .set_cell("requisition_type", text("purchase_template"))
+                .set_commands("line_ids", [Command::Create(line_vals(w.k.nut).set_cell("product_qty", decimal("20")))]),
+        ]).await.unwrap();
+        act(tx, &agreement, "action_confirm").await.unwrap();
+        for vendor in [w.k.vendor, other] {
+            write(tx, &agreement, RawVals::new().set_cell("vendor_id", Cell::Id(vendor))).await.unwrap();
+            let order = quotation_action(tx, &agreement, "action_create_rfq").await;
+            assert_eq!(cell(tx, &order, "partner_id").await, Cell::Id(vendor));
+            let line = lines_of(tx, &[w.main], &order).await.remove(0);
+            assert_eq!(num(tx, &line, "product_qty").await, dec("20"));
+        }
+    });
+}
+
 #[test]
 fn an_agreed_or_approved_price_stays_on_its_rfq() {
     run(async {
