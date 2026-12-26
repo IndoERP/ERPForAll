@@ -827,6 +827,16 @@ async fn plant() -> Plant {
         )
     });
     apply_quant_changes(&mut tx, &stock).await.unwrap();
+    // The warehouse returns internal transfers only while it uses several locations.
+    let env = tx.env().with_company(company).unwrap();
+    erp_addon_base::ir_config_setting::toggle_group(
+        &env,
+        &mut tx,
+        "stock.group_stock_multi_locations",
+        true,
+    )
+    .await
+    .unwrap();
     tx.commit().await.unwrap();
     let orm = policy_orm(&db, &installed).await;
     Plant {
