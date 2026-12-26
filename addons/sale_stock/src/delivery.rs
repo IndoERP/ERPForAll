@@ -381,6 +381,44 @@ fn row_limit(limit: i64) -> Error {
     ))
 }
 
+/// Admit the contacts of a delivery as the caller, in the `scope` of the order's company: readable,
+/// active, and of that company or shared. The shipping contact also tells the customer location.
+async fn admit_contacts(
+    tx: &mut Transaction,
+    scope: &Env,
+    company: i64,
+    contacts: &[i64],
+    shipping: i64,
+) -> Result<()> {
+    authorize(
+        tx,
+        scope,
+        "res.partner",
+        contacts.iter().copied(),
+        &["company_id", "active"],
+    )
+    .await?;
+    authorize(
+        tx,
+        scope,
+        "res.partner",
+        [shipping],
+        &["property_stock_customer"],
+    )
+    .await?;
+    let refused = tx
+        .query(
+            "SELECT 1 FROM res_partner WHERE id = ANY($1) \
+             AND (active IS NOT TRUE OR (company_id IS NOT NULL AND company_id <> $2)) LIMIT 1",
+            &[&contacts, &company],
+        )
+        .await?;
+    if !refused.is_empty() {
+        return Err(Error::access(DEMAND_ACCESS));
+    }
+    Ok(())
+}
+
 /// One transfer per order for its open demand: at confirmation for all lines, later for the
 /// `chosen` ones, from the warehouse that already delivers the order and not in the past.
 async fn plans(
@@ -472,32 +510,7 @@ async fn plans(
             return Err(Error::access(DEMAND_ACCESS));
         }
         let scope = company_scope(env, company);
-        authorize(
-            tx,
-            &scope,
-            "res.partner",
-            [customer, shipping],
-            &["company_id", "active"],
-        )
-        .await?;
-        authorize(
-            tx,
-            &scope,
-            "res.partner",
-            [shipping],
-            &["property_stock_customer"],
-        )
-        .await?;
-        let partners = tx
-            .query(
-                "SELECT 1 FROM res_partner WHERE id = ANY($1) \
-                 AND (active IS NOT TRUE OR (company_id IS NOT NULL AND company_id <> $2)) LIMIT 1",
-                &[&[customer, shipping].as_slice(), &company],
-            )
-            .await?;
-        if !partners.is_empty() {
-            return Err(Error::access(DEMAND_ACCESS));
-        }
+        admit_contacts(tx, &scope, company, &[customer, shipping], shipping).await?;
         let products: BTreeSet<i64> = moves.iter().map(|line| line.product).collect();
         let products = authorize(
             tx,
@@ -810,7 +823,7 @@ async fn promises(
 }
 
 /// Give the open transfers of `order` its new delivery address and promised date. Finished
-/// transfers keep the ones they were sent with.
+/// transfers keep the ones they were sent with. A new address is admitted as at confirmation.
 async fn redirect(
     tx: &mut Transaction,
     caller: &Env,
@@ -839,6 +852,8 @@ async fn redirect(
     let env = delivery_env(caller, company);
     let mut common = RawVals::new();
     if let Some((shipping, was)) = address {
+        let scope = company_scope(caller, company);
+        admit_contacts(tx, &scope, company, &[shipping], shipping).await?;
         let place = env
             .records("res.partner")?
             .browse([shipping])?

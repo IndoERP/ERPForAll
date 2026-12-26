@@ -703,3 +703,117 @@ fn a_new_address_and_date_reach_the_open_transfers_only() {
         sale.finish().await;
     });
 }
+
+/// The confirmation admits the delivery contact, and so does a later change of the address: the
+/// warehouse never gets a contact of another company or an archived one.
+#[test]
+fn a_changed_address_is_admitted_like_the_first_one() {
+    run(async {
+        let sale = Sale::confirmed("ship_only").await;
+        let mut tx = erp_testkit::begin_audited_fixture(&sale.installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let currency: i64 = tx
+            .query(
+                "SELECT currency_id FROM res_company WHERE id=$1",
+                &[&sale.company],
+            )
+            .await
+            .unwrap()[0]
+            .get(0);
+        let other = tx
+            .env()
+            .records("res.company")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_cell("name", Cell::Str("Other company".into()))
+                        .set_cell("currency_id", Cell::Id(currency)),
+                ],
+            )
+            .await
+            .unwrap()
+            .ids()[0];
+        let seller = sale.record(&tx, "res.users", sale.salesperson.get());
+        write(
+            &mut tx,
+            &seller,
+            RawVals::new().set_commands("company_ids", [Command::link(id(other))]),
+        )
+        .await
+        .unwrap();
+        let foreign = partner(
+            &mut tx,
+            RawVals::new()
+                .set_cell("name", Cell::Str("Depot of the other company".into()))
+                .set_cell("company_id", Cell::Id(other)),
+        )
+        .await;
+        let archived = partner(
+            &mut tx,
+            RawVals::new()
+                .set_cell("name", Cell::Str("Closed depot".into()))
+                .set_cell("active", Cell::Bool(false)),
+        )
+        .await;
+        let open_depot = partner(
+            &mut tx,
+            RawVals::new().set_cell("name", Cell::Str("Open depot".into())),
+        )
+        .await;
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The salesperson works in both companies and may read both contacts.
+        let mut both = Context::new();
+        both.set(
+            "allowed_company_ids",
+            Value::list([Value::Int(sale.company), Value::Int(other)]),
+        );
+        let addresses = async || -> (i64, i64, i64) {
+            let mut tx = sale.inventory().await;
+            let row = &tx
+                .query(
+                    "SELECT o.partner_shipping_id,p.partner_id,m.partner_id FROM sale_order o
+                     JOIN sale_stock_delivery_link l ON l.order_id=o.id
+                     JOIN stock_picking p ON p.id=l.picking_id JOIN stock_move m ON m.picking_id=p.id
+                     WHERE o.id=$1",
+                    &[&sale.order],
+                )
+                .await
+                .unwrap()[0];
+            (row.get(0), row.get(1), row.get(2))
+        };
+        let before = addresses().await;
+        for (contact, admitted) in [(foreign, false), (archived, false), (open_depot, true)] {
+            let mut tx = sale
+                .orm
+                .begin_with(sale.salesperson, both.clone())
+                .await
+                .unwrap();
+            let order = sale.record(&tx, "sale.order", sale.order);
+            let written = write(
+                &mut tx,
+                &order,
+                RawVals::new().set_cell("partner_shipping_id", Cell::Id(contact)),
+            )
+            .await;
+            if admitted {
+                written.unwrap();
+                tx.commit().await.unwrap();
+                assert_eq!(addresses().await, (contact, contact, contact));
+            } else {
+                refused(
+                    written,
+                    ErrorKind::Access,
+                    "The source records for this sales delivery are not accessible.",
+                );
+                drop(tx);
+                assert_eq!(addresses().await, before);
+            }
+        }
+        sale.finish().await;
+    });
+}
