@@ -277,6 +277,43 @@ fn customer_sees_only_their_own_released_followups_and_retries_reopen_the_same_d
                 .contains("Private engineering detail")
         );
 
+        // A project that every company shares serves the ticket too. Its task has no company.
+        let shared = env
+            .records("project.project")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![RawVals::new().set_cell("name", Cell::Str("Shared repairs".into()))],
+            )
+            .await
+            .unwrap();
+        ticket
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("followup_project_id", Cell::Id(shared.ids()[0])),
+            )
+            .await
+            .unwrap();
+        let joint = action(&mut tx, &ticket, "action_helpdesk_task").await;
+        assert_eq!(
+            joint,
+            action(&mut tx, &ticket, "action_helpdesk_task").await
+        );
+        let joint = env
+            .records("project.task")
+            .unwrap()
+            .browse([joint])
+            .unwrap();
+        assert_eq!(joint.cell(&mut tx, "company_id").await.unwrap(), Cell::Null);
+        assert_eq!(
+            joint.cell(&mut tx, "project_id").await.unwrap(),
+            Cell::Id(shared.ids()[0])
+        );
+        let cancel = RawVals::new().set_cell("state", Cell::Str("cancelled".into()));
+        joint.write(&mut tx, cancel).await.unwrap();
+        let trail = milestones(&mut tx, &ticket).await;
+        assert!(trail.iter().any(|row| row["body"] == "Work cancelled"));
+
         // Transferring a source to another customer must revoke its old public history.
         let other_customer = xid(&mut tx, "base", "partner_demo_toko_maju").await;
         task.write(
@@ -289,7 +326,7 @@ fn customer_sees_only_their_own_released_followups_and_retries_reopen_the_same_d
             milestones(&mut tx, &ticket)
                 .await
                 .iter()
-                .all(|row| row["kind"] != "project_task")
+                .all(|row| row["body"] != "Work completed")
         );
         let foreign = xid(&mut tx, "sale", "sale_order_demo_1").await;
         ticket
