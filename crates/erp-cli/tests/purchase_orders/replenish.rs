@@ -806,6 +806,9 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
             ("automatic", "auto", true),
             ("by hand", "manual", true),
             ("snoozed", "auto", true),
+            ("is_storable", "auto", true),
+            ("purchase_ok", "auto", true),
+            ("active", "auto", true),
         ] {
             let product = create(
                 &mut tx,
@@ -840,7 +843,19 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
                     .set_cell("product_max_qty", Cell::Decimal(dec("40"))),
             )
             .await;
+            // The last rules are named after what their product lost since.
+            if ["is_storable", "purchase_ok", "active"].contains(&name) {
+                env.records("product.product")
+                    .unwrap()
+                    .browse([product])
+                    .unwrap()
+                    .write(&mut tx, RawVals::new().set_cell(name, Cell::Bool(false)))
+                    .await
+                    .unwrap();
+            }
         }
+        let unwanted: [(String, Vec<Decimal>, Option<String>); 3] =
+            ["is_storable", "purchase_ok", "active"].map(|n| (n.to_owned(), vec![], None));
         let snooze = async |tx: &mut Transaction, days: i32| {
             tx.execute(
                 "UPDATE stock_warehouse_orderpoint
@@ -860,8 +875,9 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
             let seen = outcome(&orm).await;
             let refusal = seen[0].2.clone().unwrap();
             assert!(refusal.contains("No eligible vendor price"), "{refusal}");
+            assert_eq!(seen[4..], unwanted);
             assert_eq!(
-                seen,
+                seen[..4],
                 [
                     ("no vendor".to_owned(), vec![], Some(refusal)),
                     ("automatic".to_owned(), vec![dec("40")], None),
@@ -870,6 +886,25 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
                 ]
             );
         }
+
+        // A rule that the run no longer handles keeps no refusal.
+        let trigger = async |value: &str| {
+            let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+            tx.execute(
+                "UPDATE stock_warehouse_orderpoint SET trigger=$1 WHERE name='no vendor'",
+                &[&value],
+            )
+            .await
+            .unwrap();
+            tx.commit().await.unwrap();
+        };
+        trigger("manual").await;
+        hourly_run(&orm).await;
+        assert_eq!(
+            outcome(&orm).await[0],
+            ("no vendor".to_owned(), vec![], None)
+        );
+        trigger("auto").await;
 
         // The day after the snooze and with a vendor price both are ordered and the refusal goes.
         let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
@@ -903,8 +938,10 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
         tx.commit().await.unwrap();
         drop(tx);
         hourly_run(&orm).await;
+        let seen = outcome(&orm).await;
+        assert_eq!(seen[4..], unwanted);
         assert_eq!(
-            outcome(&orm).await,
+            seen[..4],
             [
                 ("no vendor".to_owned(), vec![dec("40")], None),
                 ("automatic".to_owned(), vec![dec("40")], None),
@@ -932,6 +969,221 @@ fn the_hourly_run_quotes_automatic_rules_and_keeps_their_refusals() {
             ErrorKind::Access,
             &["Only the stock reservation scheduler"],
         );
+        tx.rollback().await.unwrap();
+    });
+}
+
+/// State and quantity of the orders of the rule `name`, by age.
+async fn ordered(tx: &mut Transaction, name: &str) -> Vec<(String, Decimal)> {
+    tx.query(
+        "SELECT o.state, l.product_qty FROM purchase_order o
+         JOIN purchase_order_line l ON l.order_id=o.id WHERE o.origin=$1 ORDER BY o.id",
+        &[&name],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| (row.get(0), row.get(1)))
+    .collect()
+}
+
+#[test]
+fn the_hourly_run_orders_nothing_twice() {
+    run_body(|| async {
+        let (_db, orm) = installed(&["purchase_stock"]).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let company = xmlid(&mut tx, "base", "main_company").await;
+        let customers = xmlid(&mut tx, "stock", "stock_location_customers").await;
+        let admin_group = xmlid(&mut tx, "base", "group_system").await;
+        user(&mut tx, "rules-admin", &[admin_group], &[company]).await;
+        let k = catalog(&mut tx, company).await;
+        set(
+            &mut tx,
+            company,
+            vec![("stock.horizon_days", Value::Int(14))],
+        )
+        .await;
+        let row = &tx
+            .query(
+                "SELECT id, lot_stock_id FROM stock_warehouse WHERE active AND company_id=$1",
+                &[&company],
+            )
+            .await
+            .unwrap()[0];
+        let (warehouse, stock): (i64, i64) = (row.get(0), row.get(1));
+        let env = tx.env().with_company(company).unwrap();
+        let create = async |tx: &mut Transaction, model: &str, vals: RawVals| -> i64 {
+            env.records(model)
+                .unwrap()
+                .create(tx, vec![vals])
+                .await
+                .unwrap()
+                .ids()[0]
+        };
+        let (mut products, mut points) = (Vec::new(), Vec::new());
+        for (name, delay, min, max, manual) in [
+            ("late", 30, "10", "40", "0"),
+            ("by hand", 0, "20", "100", "500"),
+            ("trimmed", 0, "20", "100", "500"),
+        ] {
+            let product = create(
+                &mut tx,
+                "product.product",
+                RawVals::new()
+                    .set_cell("name", text(name))
+                    .set_cell("is_storable", Cell::Bool(true)),
+            )
+            .await;
+            create(
+                &mut tx,
+                "product.supplierinfo",
+                RawVals::new()
+                    .set_cell("partner_id", Cell::Id(k.vendor))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("delay", Cell::Int(delay))
+                    .set_cell("price", Cell::Decimal(dec("4"))),
+            )
+            .await;
+            let point = create(
+                &mut tx,
+                "stock.warehouse.orderpoint",
+                RawVals::new()
+                    .set_cell("name", text(name))
+                    .set_cell("product_id", Cell::Id(product))
+                    .set_cell("company_id", Cell::Id(company))
+                    .set_cell("warehouse_id", Cell::Id(warehouse))
+                    .set_cell("location_id", Cell::Id(stock))
+                    .set_cell("product_min_qty", Cell::Decimal(dec(min)))
+                    .set_cell("product_max_qty", Cell::Decimal(dec(max)))
+                    .set_cell("qty_to_order_manual", Cell::Decimal(dec(manual))),
+            )
+            .await;
+            products.push(product);
+            points.push(point);
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+        hourly_run(&orm).await;
+
+        // A buyer confirms all three, one of them for less.
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        let mut confirmed = Vec::new();
+        for (name, drafted) in [("late", "40"), ("by hand", "500"), ("trimmed", "500")] {
+            assert_eq!(
+                ordered(&mut tx, name).await,
+                [("draft".to_owned(), dec(drafted))]
+            );
+            let id: i64 = tx
+                .query("SELECT id FROM purchase_order WHERE origin=$1", &[&name])
+                .await
+                .unwrap()[0]
+                .get(0);
+            let order = orders(&tx, &[company]).browse([id]).unwrap();
+            if name == "trimmed" {
+                let line = lines_of(&mut tx, &[company], &order).await.remove(0);
+                write(
+                    &mut tx,
+                    &line,
+                    RawVals::new().set_cell("product_qty", Cell::Decimal(dec("480"))),
+                )
+                .await
+                .unwrap();
+            }
+            act(&mut tx, &order, "button_confirm").await.unwrap();
+            confirmed.push(id);
+        }
+        // The rules as an earlier version left them: it never cleared a quantity set by hand.
+        for (name, touched) in [("by hand", true), ("trimmed", false)] {
+            tx.execute(
+                "UPDATE stock_warehouse_orderpoint SET qty_to_order_manual=500,
+                        write_date=CASE WHEN $2 THEN now() AT TIME ZONE 'UTC' ELSE create_date END
+                 WHERE name=$1",
+                &[&name, &touched],
+            )
+            .await
+            .unwrap();
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // The late goods arrive after the horizon, the others are far above the minimum.
+        hourly_run(&orm).await;
+        let mut tx = erp_testkit::begin_audited_fixture(&orm, SUPERUSER_ID)
+            .await
+            .unwrap();
+        for (name, quantity) in [("late", "40"), ("by hand", "500"), ("trimmed", "480")] {
+            assert_eq!(
+                ordered(&mut tx, name).await,
+                [("purchase".to_owned(), dec(quantity))]
+            );
+        }
+        let env = tx.env().with_company(company).unwrap();
+        let rules = env.records("stock.warehouse.orderpoint").unwrap();
+        let late = rules.browse([points[0]]).unwrap();
+        assert_eq!(shows(&mut tx, &late).await, ["0", "0", "40"].map(dec));
+        for button in ["action_replenish", "action_replenish_buy"] {
+            let Value::Json(action) = late.call::<(), Value>(&mut tx, button, ()).await.unwrap()
+            else {
+                panic!("expected the order that is on its way")
+            };
+            assert_eq!(action["res_id"].as_i64(), Some(confirmed[0]));
+        }
+
+        // An upgrade clears what was ordered and keeps a quantity that was entered since.
+        write(
+            &mut tx,
+            &late,
+            RawVals::new().set_cell("qty_to_order_manual", Cell::Decimal(dec("7"))),
+        )
+        .await
+        .unwrap();
+        tx.batch(include_str!(
+            "../../../../addons/purchase_stock/migrations/1.8/post-ordered-manual-quantities.sql"
+        ))
+        .await
+        .unwrap();
+        for (point, manual) in points.iter().zip(["7", "0", "0"]) {
+            let rule = rules.browse([*point]).unwrap();
+            tx.invalidate_records(&rule, None).await.unwrap();
+            assert_eq!(
+                num(&mut tx, &rule, "qty_to_order_manual").await,
+                dec(manual)
+            );
+        }
+        for (product, sold) in [(products[1], "490"), (products[2], "470")] {
+            planned(
+                &mut tx,
+                company,
+                "out_type_id",
+                (stock, customers),
+                product,
+                sold,
+            )
+            .await;
+        }
+        tx.commit().await.unwrap();
+        drop(tx);
+
+        // Below the minimum each rule asks for what is missing, or for the quantity set by hand.
+        hourly_run(&orm).await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        for (name, before, now) in [
+            ("late", "40", "7"),
+            ("by hand", "500", "90"),
+            ("trimmed", "480", "90"),
+        ] {
+            assert_eq!(
+                ordered(&mut tx, name).await,
+                [
+                    ("purchase".to_owned(), dec(before)),
+                    ("draft".to_owned(), dec(now))
+                ]
+            );
+        }
         tx.rollback().await.unwrap();
     });
 }
