@@ -30,6 +30,8 @@ mod push_rules;
 mod reservation_units;
 #[path = "move_flow/serial_availability.rs"]
 mod serial_availability;
+#[path = "move_flow/stock_counts.rs"]
+mod stock_counts;
 
 use erp_addon_stock::{QuantChange, QuantKey, StockPicking, apply_quant_changes};
 use erp_sdk::ErrorKind;
@@ -3919,27 +3921,7 @@ async fn physical_inventory_apply_adjusts_quant_and_schedules_annual_count_date(
 
     let mut tx = f.h.begin().await.unwrap();
     let env = f.env(&tx);
-    // Schema-only harness fixture does not load XML groups referenced by stock/web/reporting setting policies.
-    for (module, xml_name, label) in [
-        ("base", "group_user", "Internal User"),
-        ("base", "group_system", "Administration / Settings"),
-        ("stock", "group_stock_manager", "Inventory / Administrator"),
-    ] {
-        let gid: i64 = tx
-            .query(
-                "INSERT INTO res_groups (name) VALUES (jsonb_build_object('en_US', $1::text)) RETURNING id::int8",
-                &[&label],
-            )
-            .await
-            .unwrap()[0]
-            .get(0);
-        tx.execute(
-            "INSERT INTO ir_model_data (module, name, model, res_id) VALUES ($1, $2, 'res.groups', $3)",
-            &[&module, &xml_name, &gid],
-        )
-        .await
-        .unwrap();
-    }
+    stock_counts::count_groups(&mut tx).await;
     let quant_id: i64 = tx
         .query(
             "SELECT id::int8 FROM stock_quant WHERE product_id = $1 AND location_id = $2",

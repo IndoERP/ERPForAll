@@ -44,12 +44,12 @@ impl StockQuant {
     }
 
     /// Count state (counted quantity, assigned user) stays writable; the balance columns are refused
-    /// by name.
+    /// by name. A written quantity is a count, zero included; an empty one takes the count back.
     #[method(override)]
     async fn write(
         this: &RecordSet<StockQuant>,
         tx: &mut Transaction,
-        vals: RawVals,
+        mut vals: RawVals,
         sup: Super,
     ) -> Result<()> {
         if let Some(field) = PROJECTION_FIELDS.iter().find(|f| vals.contains(f)) {
@@ -61,6 +61,12 @@ impl StockQuant {
                 .map(|spec| spec.string.clone())
                 .ok_or_else(|| Error::internal(format!("stock.quant has no field '{field}'")))?;
             return Err(QuantError::EngineOnly { field: label }.into());
+        }
+        if !vals.contains("inventory_quantity_set")
+            && let Some(counted) = vals.get("inventory_quantity")
+        {
+            let set = !matches!(counted, Cell::Null | Cell::Bool(false));
+            vals.insert("inventory_quantity_set".into(), Cell::Bool(set));
         }
         sup.call(tx, this.as_records(), (vals,)).await
     }
