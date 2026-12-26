@@ -48,6 +48,7 @@ Use the top filter bar to refine any report:
 * **Companies**: Choose the company the report covers.
 * **Period**: Choose presets (*This month*, *Last month*, *This quarter*, *This year*, *Today*) or enter a **Custom** date range. In the financial statements and ledgers, **This fiscal year** and **Last fiscal year** use the fiscal year end of the selected company’s root. Monthly and quarterly presets use calendar dates.
 * **Compare**: Add prior-period or same-period-last-year comparison columns to track variances side by side.
+* When parallel ledgers are available, General Ledger, Trial Balance, Balance Sheet and Profit and Loss open on **Statutory**. Choose **Statutory +** a ledger name to include that ledger in totals, journal item details and exports. On a journal, leave **Ledger** empty for statutory entries. Its ledger cannot change after posting.
 * **Options**: Toggle **Unfold all lines** to expand every hierarchy level, **Hide lines at zero** to suppress zero-balance accounts, or **Use fiscal-year opening** in General Ledger.
 
 ![Balance Sheet expanded with Unfold all lines and Previous period comparison columns.](../assets/user-manual/accounting/balance-sheet.webp)

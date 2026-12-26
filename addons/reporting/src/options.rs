@@ -169,6 +169,9 @@ pub struct Options {
     pub search: String,
     /// The provider's own options, checked by the provider.
     pub provider: Map<String, Json>,
+    /// Provider keys consumed and validated by an installed report options hook.
+    /// Sent back under the same key so every request is validated again.
+    pub extensions: Map<String, Json>,
     /// The periods of the column groups, in display order.
     pub column_groups: Vec<Period>,
     /// The sort, if any.
@@ -197,7 +200,7 @@ impl Options {
             })
             .collect();
         let custom = self.comparison_custom;
-        json!({
+        let mut wire = json!({
             "report": self.report,
             "companies": self.companies,
             "date": {"mode": mode_name(self.date_mode), "preset": self.preset.as_str(),
@@ -225,7 +228,11 @@ impl Options {
             "columns": columns,
             "order": self.order.as_ref().map(|o| json!({"column": o.column,
                 "direction": if o.descending { "desc" } else { "asc" }})),
-        })
+        });
+        for (key, value) in &self.extensions {
+            wire["provider"][key] = value.clone();
+        }
+        wire
     }
 }
 
@@ -811,6 +818,7 @@ pub(crate) async fn resolve(
         hide_zero,
         search,
         provider,
+        extensions: Map::new(),
         column_groups: groups,
         order,
     })

@@ -82,14 +82,14 @@ fn text_field(row: &Value, field: &str) -> Result<String> {
     }
 }
 
-fn base_domain(company: i64) -> Result<Domain> {
+fn base_domain(company: i64, options: &Options) -> Result<Domain> {
+    let ledger = super::financial_options::ledger_domain(options)?;
     cond(json!([
         ["company_id", "=", company],
         ["parent_state", "=", "posted"],
         ["bill_commercial_only", "!=", true],
-        ["account_id", "!=", false],
-        ["journal_id.journal_group_id", "=", false]
-    ]))
+        ["account_id", "!=", false]
+    ])).map(|scope| scope & ledger)
 }
 
 struct CurrencyCtx {
@@ -171,12 +171,13 @@ fn period_cells(
 async fn load_period_map(
     cx: &mut ReportCx<'_>,
     company: i64,
+    options: &Options,
     period: &Period,
 ) -> Result<BTreeMap<i64, PeriodAmounts>> {
     let from = period
         .from
         .ok_or_else(|| invalid("Trial Balance requires a date range with a start date."))?;
-    let base = base_domain(company)?;
+    let base = base_domain(company, options)?;
     let records = cx.env().records("account.move.line")?;
 
     let opening_groups = records
@@ -243,7 +244,7 @@ async fn render_lines(
         Vec::with_capacity(options.column_groups.len());
     let mut all_accounts: BTreeSet<i64> = BTreeSet::new();
     for group in &options.column_groups {
-        let map = load_period_map(cx, *company, group).await?;
+        let map = load_period_map(cx, *company, options, group).await?;
         all_accounts.extend(map.keys().copied());
         per_group.push(map);
     }
@@ -369,7 +370,7 @@ async fn drill_line(
             "views": [[false, "form"]],
         })),
         DrillTarget::Item(item) if item == "journal_items" => {
-            let domain = base_domain(*company)?
+            let domain = base_domain(*company, options)?
                 & cond(json!([
                     ["account_id", "=", aid],
                     ["date", "<=", day(options.period.to)]
@@ -402,7 +403,7 @@ async fn drill_line(
             let from = period
                 .from
                 .ok_or_else(|| invalid("Trial Balance requires a date range with a start date."))?;
-            let base = base_domain(*company)? & cond(json!([["account_id", "=", aid]]))?;
+            let base = base_domain(*company, options)? & cond(json!([["account_id", "=", aid]]))?;
             let domain = match col.label.as_str() {
                 "opening" => base & cond(json!([["date", "<", day(from)]]))?,
                 "debit" | "credit" => {

@@ -16,23 +16,22 @@ async fn admit(cx: &mut ReportCx<'_>, options: &Options) -> Result<()> {
     let items = cx.env().records("account.move.line")?;
     for period in &options.column_groups {
         let (y, m, d) = period.to.ymd();
-        let source = json!([
+        let source = Domain::from_json(&json!([
             ["company_id", "in", options.companies],
             ["parent_state", "=", "posted"],
-            ["journal_id.journal_group_id", "=", false],
             ["date", "<=", format!("{y:04}-{m:02}-{d:02}")],
             ["account_id", "!=", false]
-        ]);
-        let off = Domain::from_json(&source)?
+        ]))? & super::financial_options::ledger_domain(options)?;
+        let off = source.clone()
             & Domain::field("account_id.account_type")?.eq("off_balance");
         if items.search_count(cx.tx(), &off, Some(1)).await? == 0 {
             continue;
         }
-        let ordinary = Domain::from_json(&source)?
+        let ordinary = source.clone()
             & Domain::from_json(&json!([["account_id.account_type", "!=", "off_balance"]]))?;
         // Start with the off-balance leg. Ordinary entries then need no counterpart lookup.
         // Both legs and their common move remain subject to the reader's record rules.
-        let mixed = Domain::from_json(&source)?
+        let mixed = source
             & Domain::from_json(&json!([
                 ["account_id.account_type", "=", "off_balance"],
                 ["move_id", "any", [["line_ids", "any", ordinary.to_json()?]]]

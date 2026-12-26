@@ -53,6 +53,7 @@ async fn projected(env: &Env, tx: &mut Transaction, p: &Prepared) -> Result<bool
     if p.options.companies.len() != 1
         || p.options.column_groups.len() != 1
         || !p.options.provider.is_empty()
+        || !p.options.extensions.is_empty()
     {
         return Ok(false);
     }

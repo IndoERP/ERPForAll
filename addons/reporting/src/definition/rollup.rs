@@ -68,7 +68,7 @@ type Rollup = BTreeMap<usize, Node>;
 
 // Restrict this plan to flat conjunctions. In particular never lose a runtime
 // restriction added by ReportDef::restricted_to, even when the XML is unchanged.
-fn terms(agg: &Agg) -> Option<Vec<Json>> {
+pub(super) fn terms(agg: &Agg) -> Option<Vec<Json>> {
     let input: Json = serde_json::from_str(&agg.domain_text).ok()?;
     if Domain::from_json(&input).ok()? != agg.domain {
         return None;

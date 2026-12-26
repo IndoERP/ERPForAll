@@ -8,7 +8,7 @@ kind: "task"
 module: "account_reporting"
 version: "next"
 lang: "id"
-source_hash: "66abf5de6135ef160e86dbc40594e50cd945399193b04b9200558225b02bdeaf"
+source_hash: "842251cb51e819f282b10d0b40cd60e47a5009f244fd832ee26003eb8f28acd2"
 models: []
 rpc: []
 spec_ids: []
@@ -49,6 +49,7 @@ Gunakan bilah filter di bagian atas laporan untuk menyaring tampilan:
 * Pilih perusahaan yang dilaporkan di **Companies**.
 * **Period**: Pilih preset (*This month*, *Last month*, *This quarter*, *This year*, *Today*) atau tentukan rentang tanggal **Custom**. Pada laporan keuangan dan buku besar, **This fiscal year** dan **Last fiscal year** mengikuti tanggal tutup tahun fiskal perusahaan induk dari perusahaan yang dipilih. Preset bulan dan triwulan mengikuti kalender.
 * **Compare**: Tambahkan kolom perbandingan periode sebelumnya atau periode sama tahun lalu untuk melihat varians berdampingan.
+* Jika tersedia buku besar paralel, General Ledger, Trial Balance, Balance Sheet dan Profit and Loss menggunakan **Statutory** saat dibuka. Pilih **Statutory +** nama buku besar untuk menyertakan buku tersebut dalam total, rincian jurnal dan ekspor. Kosongkan **Ledger** pada jurnal untuk pencatatan resmi. Buku besar jurnal tidak dapat diganti setelah posting.
 * **Options**: Aktifkan **Unfold all lines** untuk membuka seluruh level akun, **Hide lines at zero** untuk menyembunyikan akun bersaldo nol, atau **Use fiscal-year opening** pada General Ledger.
 
 ![Neraca yang dibuka penuh dengan Unfold all lines serta kolom perbandingan periode sebelumnya.](../../../assets/user-manual/accounting/balance-sheet.webp)

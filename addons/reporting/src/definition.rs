@@ -220,6 +220,32 @@ impl ReportDef {
         Ok(scoped)
     }
 
+    /// Replace a required top-level condition in every aggregate of this loaded report.
+    /// A customized definition with another model, a native source, a compound domain or
+    /// a missing condition cannot safely support this filter and is refused.
+    pub fn replace_source_condition(&mut self, model: &str, condition: &Json, replacement: &Domain) -> Result<()> {
+        let invalid = || bad(format!("This report filter requires a single {condition} condition in every {model} source."));
+        for line in &mut self.lines {
+            for expr in &mut line.exprs {
+                let agg = match &mut expr.engine {
+                    Engine::Aggregate(agg) if agg.model == model => agg,
+                    Engine::Formula { .. } => continue,
+                    _ => return Err(invalid()),
+                };
+                let mut terms = rollup::terms(agg).ok_or_else(invalid)?;
+                let count = terms.len();
+                terms.retain(|term| term != condition);
+                if terms.len() + 1 != count {
+                    return Err(invalid());
+                }
+                // Keep the stored source text intact so a runtime filter never takes
+                // the unmodified definition's rollup path.
+                agg.domain = Domain::from_json(&Json::Array(terms))? & replacement.clone();
+            }
+        }
+        Ok(())
+    }
+
     /// Whether every grouped line can order this column before it pages its results.
     pub(crate) fn can_sort(&self, column: &ColumnDef) -> bool {
         column.sortable

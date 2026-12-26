@@ -223,7 +223,8 @@ pub struct AccountJournal {
         comodel = "account.journal.group",
         ondelete = "restrict",
         index = "btree_not_null",
-        string = "Ledger"
+        string = "Ledger",
+        help = "Leave empty for statutory reporting. A parallel ledger excludes this journal from statutory reports. A posted journal cannot change ledgers."
     )]
     pub journal_group_id: Option<RecId>,
     /// Dashboard colour index.

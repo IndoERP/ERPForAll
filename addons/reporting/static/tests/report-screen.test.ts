@@ -787,6 +787,28 @@ test("accounting reports show fiscal year labels for the server's annual presets
   expect(date?.querySelector('option[value="last_year"]')?.textContent).toBe("Last fiscal year");
 });
 
+test("adding and removing a parallel ledger resets its pages and preserves fiscal opening", async () => {
+  const defaults = wireOptions({ provider: { epoch: "now", fiscal_opening: true } });
+  const controls = wireFilters({ provider: "account_reporting.general_ledger", ledgers: [{ id: 12, name: "Management" }] });
+  const r = mount(standard({
+    erp_report_options: args => optionsAnswer((args["previous"] || defaults) as Record<string, unknown>, controls),
+    erp_report_lines: args => linesAnswer([top()], args["options"] as Record<string, unknown>)
+  }));
+  await settle();
+  for (const id of [12, null]) {
+    click(r.env.host.querySelector("[data-filter=ledger] .report-filter-button"));
+    const picker = r.env.host.querySelector<HTMLSelectElement>('select[name="ledger_id"]')!;
+    expect(picker.value).toBe(id === null ? "12" : "");
+    picker.value = id === null ? "" : String(id);
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+    await settle();
+    expect(r.calls.at(-1)?.args["options"]).toMatchObject({
+      provider: { epoch: "now", fiscal_opening: true, ledger_id: id }, unfolded: [], loaded_pages: {}
+    });
+    expect(r.env.host.querySelector("[data-filter=ledger] button")?.textContent).toBe(id === null ? "Statutory" : "Statutory + Management");
+  }
+});
+
 test("General Ledger can switch fiscal opening and restores the raw opening", async () => {
   const defaults = wireOptions({ provider: { epoch: "current", fiscal_opening: false } });
   const filters = wireFilters({ provider: "account_reporting.general_ledger", unfold_all: false, hide_zero: "never" });
