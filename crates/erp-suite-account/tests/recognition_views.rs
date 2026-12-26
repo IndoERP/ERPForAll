@@ -34,6 +34,43 @@ fn recurring_period_and_manual_deferral_run_views_render() -> Result<(), Box<dyn
     )
 }
 
+/// The web client refuses a JSON value in the condition of a button and shows the button as
+/// unavailable, which no server-side view check notices.
+#[test]
+fn schedule_buttons_have_no_json_field_in_their_conditions() {
+    let registry = erp_sdk::RegistryBuilder::new([
+        &erp_addon_base::ADDON,
+        &erp_addon_web::ADDON,
+        &erp_addon_uom::ADDON,
+        &erp_addon_product::ADDON,
+        &erp_addon_analytic::ADDON,
+        &erp_addon_account::ADDON,
+    ])
+    .require_sql_objects([&erp_addon_account::reconcile::history_guard::MANIFEST])
+    .build()
+    .unwrap();
+    let model = registry.model("account.recurring.entry").unwrap();
+    let xml = include_str!("../../../addons/account/views/account_recurring_views.xml");
+    let mut seen = 0;
+    for button in xml.split("<button ").skip(1) {
+        let button = button.split("/>").next().unwrap();
+        let Some((_, condition)) = button.split_once(" invisible=\"") else {
+            continue;
+        };
+        let condition = condition.split('"').next().unwrap();
+        for name in condition.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_')) {
+            if let Some(field) = model.field(name) {
+                assert!(
+                    !matches!(field.ty, erp_sdk::FieldType::Json),
+                    "{name} in {condition:?}"
+                );
+                seen += 1;
+            }
+        }
+    }
+    assert!(seen > 0, "no button condition found");
+}
+
 /// Every view of invoices and bills, with the service period and the taxes at their own rate, and the company's
 /// deferral policy.
 #[test]

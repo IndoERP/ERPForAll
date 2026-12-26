@@ -409,6 +409,10 @@ pub struct AccountRecurringEntry {
         string = "Issued Schedule Evidence"
     )]
     pub issued_schedule: Option<erp_sdk::serde_json::Value>,
+    /// Adopted with its original journals, so it is neither reset nor stopped. The form's buttons
+    /// read this, because a condition of a view cannot use a JSON value.
+    #[field(boolean, compute = "_compute_adopted", string = "Adopted")]
+    pub adopted: bool,
     #[field(
         one2many,
         comodel = "account.recurring.period",
@@ -486,6 +490,15 @@ pub struct AccountRecurringEntry {
 
 #[methods(AccountRecurringEntry, addon = "account")]
 impl AccountRecurringEntry {
+    #[compute(depends = ["issued_schedule"])]
+    fn _compute_adopted(batch: &mut Batch<'_, AccountRecurringEntry>) -> Result<()> {
+        for i in batch.indices() {
+            let adopted = batch.get(i, Self::ISSUED_SCHEDULE)?.is_some();
+            batch.set(i, Self::ADOPTED, adopted)?;
+        }
+        Ok(())
+    }
+
     #[method(override)]
     async fn default_get(
         this: &RecordSet<AccountRecurringEntry>,
