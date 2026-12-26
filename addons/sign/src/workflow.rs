@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
+use crate::recipient::DOWNLOAD_TTL;
 use crate::{
     FieldKind, MAX_DOCUMENT_BYTES, MAX_DOCUMENTS, MAX_FIELDS, MAX_RECIPIENTS, Placement,
     SignRequest, SignRuntime, SignTemplate, serialize,
@@ -1069,15 +1070,20 @@ impl SignRequest {
             true,
         )
         .await?;
-        if req.state != "sent"
-            || req.expires.is_none_or(|end| end <= 0)
-            || req.expires.unwrap_or_default() <= now(tx).await?
+        let completed = req.state == "completed";
+        let open = if completed { DOWNLOAD_TTL } else { 0 };
+        if !(completed || req.state == "sent")
+            || req.expires.unwrap_or_default() + open <= now(tx).await?
         {
             return Err(Error::validation(
-                "Only an unexpired request waiting for signatures can send reminders.",
+                "Only a request that waits for signatures, or a completed one whose links still open, can send reminders.",
             ));
         }
-        crate::jobs::invite_next(tx, &req, true).await?;
+        if completed {
+            crate::jobs::deliver_copies(tx, &req).await?;
+        } else {
+            crate::jobs::invite_next(tx, &req, true).await?;
+        }
         evidence(
             tx,
             &req,

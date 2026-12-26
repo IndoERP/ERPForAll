@@ -152,6 +152,21 @@ pub(crate) async fn invite_next(tx: &mut Transaction, req: &Request, reminder: b
     Ok(())
 }
 
+/// Mail everybody who signed `req` the link to the signed copies.
+pub(crate) async fn deliver_copies(tx: &mut Transaction, req: &Request) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT id::bigint FROM sign_recipient WHERE request_id=$1 ORDER BY sequence,id",
+            &[&req.id],
+        )
+        .await?;
+    for row in rows {
+        let recipient = row.try_get(0).map_err(|_| inconsistent())?;
+        queue_message(tx, req, recipient, Message::Completed, "completed").await?;
+    }
+    Ok(())
+}
+
 /// Expire `req` in `seconds`.
 pub(crate) async fn enqueue_expiry(
     tx: &mut Transaction,
@@ -636,11 +651,7 @@ async fn publish(
     .await?;
     workflow::transition(tx, &req, "completed").await?;
     records.call::<(), ()>(tx, "_on_finalized", ()).await?;
-    for person in recipients {
-        let id = person["id"].as_i64().ok_or_else(inconsistent)?;
-        queue_message(tx, &req, id, Message::Completed, "completed").await?;
-    }
-    Ok(())
+    deliver_copies(tx, &req).await
 }
 
 async fn seal(

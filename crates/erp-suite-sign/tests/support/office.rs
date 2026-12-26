@@ -654,6 +654,64 @@ pub(super) async fn a_busy_mail_server_is_asked_less_often(office: &Office<'_>) 
         office.subjects(address),
         ["Document awaiting your signature"]
     );
+
+    // The mail that everybody has signed fails the same way, and the sender can send it again.
+    let session = office.open(address).await;
+    office.outside.busy.store(true, Ordering::Relaxed);
+    assert_eq!(office.submit(&session, 0, "Agreed").await, "signed");
+    office.run_jobs().await;
+    for _ in 1..5 {
+        let client = office.db.client().await.unwrap();
+        let waiting = client
+            .execute(
+                "UPDATE erp_job SET run_after=clock_timestamp()
+                 WHERE kind='sign.deliver' AND state='ready'",
+                &[],
+            )
+            .await
+            .unwrap();
+        // One mail to the recipient and one to the sender.
+        assert_eq!(waiting, 2);
+        drop(client);
+        office.run_jobs().await;
+    }
+    assert_eq!(office.state(request).await, ("completed".into(), None));
+    let failed = row!(
+        office,
+        "SELECT count(*) FROM sign_evidence WHERE request_id=$1 AND name='email_failed'",
+        request
+    );
+    assert_eq!(failed.get::<_, i64>(0), 2);
+    let ready = || {
+        let subjects = office.subjects(address);
+        let ready = |subject: &&String| *subject == "Your signed documents are ready";
+        subjects.iter().filter(ready).count()
+    };
+    assert_eq!(ready(), 0);
+    office.outside.busy.store(false, Ordering::Relaxed);
+    office
+        .press(office.sender, &company, request, "action_remind")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    assert_eq!(ready(), 1);
+    // The mailed link opens the signed copies, until 90 days after the request expired.
+    office
+        .portal(&office.link(address), PublicAction::Preview)
+        .await
+        .unwrap();
+    row!(
+        office,
+        "UPDATE sign_request SET expires_epoch=expires_epoch-105*86400 WHERE id=$1 RETURNING id",
+        request
+    );
+    let error = office
+        .press(office.sender, &company, request, "action_remind")
+        .await
+        .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Validation);
+    office.run_jobs().await;
+    assert_eq!(ready(), 1);
 }
 
 /// A PDF that was added by mistake can be taken out again, with its file and its fields.
