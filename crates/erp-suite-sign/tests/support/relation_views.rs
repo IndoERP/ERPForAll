@@ -170,7 +170,7 @@ pub(super) async fn check_document_link(
     }
 }
 
-async fn views(tx: &mut Transaction, records: &Records, types: &[&str]) -> Json {
+pub(super) async fn views(tx: &mut Transaction, records: &Records, types: &[&str]) -> Json {
     let requested = types
         .iter()
         .map(|kind| Value::list([Value::False, Value::str(kind)]))
