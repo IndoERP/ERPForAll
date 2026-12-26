@@ -961,6 +961,21 @@ impl AccountAssetSettlement {
             if rtype == "new_asset"
                 && let Some(aid) = created_id
             {
+                let later = tx
+                    .query(
+                        "SELECT s.name::text FROM account_asset_settlement_line l \
+                         JOIN account_asset_settlement s ON s.id = l.settlement_id \
+                         WHERE l.target_asset_id = $1 AND s.id <> $2 AND s.state = 'posted' \
+                         ORDER BY s.id DESC LIMIT 1",
+                        &[&aid, &doc_id],
+                    )
+                    .await?;
+                if let Some(row) = later.first() {
+                    let name: String = row.try_get(0).map_err(db)?;
+                    return Err(Error::user(format!(
+                        "CIP settlement '{name}' added cost to the Fixed Asset that this settlement created. Reverse '{name}' first."
+                    )));
+                }
                 let arow = tx
                     .query(
                         "SELECT COALESCE(state, 'draft')::text FROM account_asset WHERE id = $1",

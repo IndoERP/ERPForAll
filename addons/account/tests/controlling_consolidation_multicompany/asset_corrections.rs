@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Corrections of an asset: undone depreciation and disposal, reopening and the disposal date.
+//! Corrections of an asset: undone depreciation and disposal, reopening, the disposal date and the
+//! order of settlement reversals.
 use super::*;
 
 struct Books {
@@ -356,6 +357,179 @@ async fn a_fully_depreciated_asset_leaves_the_books() {
         assert!(text.contains("no posted depreciation"), "{text}");
         assert_eq!(b.balances(&mut tx).await, [Decimal::ZERO; 4]);
     }
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_settlement_is_reversed_after_the_ones_that_added_to_its_asset() {
+    let h = harness().await;
+    let mut tx = h.begin().await.unwrap();
+    let b = books(&mut tx).await;
+    let env = co_env(&tx, b.company);
+    let class = env
+        .records("account.asset.category")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("Buildings".into()))
+                    .set_cell("code", Cell::Str("BLDG".into()))
+                    .set_cell("asset_type", Cell::Str("normal".into()))
+                    .set_cell("method_number", Cell::Int(20))
+                    .set_cell("method_period", Cell::Int(12))
+                    .set_cell("journal_id", Cell::Id(b.journal))
+                    .set_cell("account_asset_id", Cell::Id(b.fixed))
+                    .set_cell("account_depreciation_id", Cell::Id(b.accum))
+                    .set_cell("account_depreciation_expense_id", Cell::Id(b.expense))
+                    .set_cell("company_id", Cell::Id(b.company)),
+            ],
+        )
+        .await
+        .unwrap()
+        .ids()[0];
+    let project = env
+        .records("account.asset")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("name", Cell::Str("New hall".into()))
+                    .set_cell("asset_type", Cell::Str("cip".into()))
+                    .set_cell("acquisition_date", Cell::Date(d(2026, 2, 1)))
+                    .set_cell("journal_id", Cell::Id(b.journal))
+                    .set_cell("account_asset_id", Cell::Id(b.cip))
+                    .set_cell("company_id", Cell::Id(b.company)),
+            ],
+        )
+        .await
+        .unwrap();
+    act(&mut tx, &project, "action_validate").await;
+    let project_id = project.int().unwrap();
+    let item = |account: i64, balance: &str| {
+        RawVals::new()
+            .set_cell("account_id", Cell::Id(account))
+            .set_cell("name", Cell::Str("Construction".into()))
+            .set_cell("balance", Cell::Decimal(dec(balance)))
+    };
+    let cost = env
+        .records("account.move")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("move_type", Cell::Str("entry".into()))
+                    .set_cell("journal_id", Cell::Id(b.journal))
+                    .set_cell("date", Cell::Date(d(2026, 3, 10)))
+                    .set_commands(
+                        "line_ids",
+                        [
+                            Command::create(
+                                item(b.cip, "100").set_cell("asset_id", Cell::Id(project_id)),
+                            ),
+                            Command::create(item(b.bank, "-100")),
+                        ],
+                    ),
+            ],
+        )
+        .await
+        .unwrap();
+    act(&mut tx, &cost, "action_post").await;
+    let rule = env
+        .records("account.asset.settlement.rule")
+        .unwrap()
+        .create(
+            &mut tx,
+            vec![
+                RawVals::new()
+                    .set_cell("asset_id", Cell::Id(project_id))
+                    .set_cell("name", Cell::Str("Hall".into()))
+                    .set_cell("receiver_type", Cell::Str("new_asset".into()))
+                    .set_cell("percentage", Cell::Decimal(dec("100")))
+                    .set_cell("target_category_id", Cell::Id(class))
+                    .set_cell("auto_confirm_asset", Cell::Bool(true)),
+            ],
+        )
+        .await
+        .unwrap();
+    let settlements = env.records("account.asset.settlement").unwrap();
+    let part = |name: &str, amount: &str| {
+        RawVals::new()
+            .set_cell("name", Cell::Str(name.into()))
+            .set_cell("cip_asset_id", Cell::Id(project_id))
+            .set_cell("settlement_date", Cell::Date(d(2026, 4, 2)))
+            .set_cell("settlement_mode", Cell::Str("partial".into()))
+            .set_cell("partial_amount", Cell::Decimal(dec(amount)))
+    };
+    let structure = settlements
+        .create(&mut tx, vec![part("Structure", "70")])
+        .await
+        .unwrap();
+    act(&mut tx, &structure, "action_post_settlement").await;
+    let hall: i64 = tx
+        .query(
+            "SELECT id::int8 FROM account_asset WHERE source_cip_id = $1",
+            &[&project_id],
+        )
+        .await
+        .unwrap()[0]
+        .get(0);
+    let hall = env
+        .records("account.asset")
+        .unwrap()
+        .browse([hall])
+        .unwrap();
+    rule.write(
+        &mut tx,
+        RawVals::new()
+            .set_cell("receiver_type", Cell::Str("existing_asset".into()))
+            .set_cell("target_asset_id", Cell::Id(hall.int().unwrap())),
+    )
+    .await
+    .unwrap();
+    let roof = settlements
+        .create(&mut tx, vec![part("Roof", "30")])
+        .await
+        .unwrap();
+    act(&mut tx, &roof, "action_post_settlement").await;
+    assert_eq!(
+        hall.cell(&mut tx, "original_value").await.unwrap(),
+        Cell::Decimal(dec("100"))
+    );
+
+    let text = refused(&mut tx, &structure, "action_reverse_settlement").await;
+    assert!(text.contains("Reverse 'Roof' first"), "{text}");
+    let booking = structure.related(&mut tx, "move_id").await.unwrap();
+    let text = refused(&mut tx, &booking, "action_reverse").await;
+    assert!(text.contains("Reverse Settlement"), "{text}");
+
+    // a posted installment is taken back before the cost under it
+    act(&mut tx, &hall, "action_post_next_depreciation").await;
+    act(&mut tx, &roof, "action_reverse_settlement").await;
+    let text = refused(&mut tx, &structure, "action_reverse_settlement").await;
+    assert!(text.contains("Undo Last Depreciation"), "{text}");
+    act(&mut tx, &hall, "action_undo_last_depreciation").await;
+    act(&mut tx, &structure, "action_reverse_settlement").await;
+    assert_eq!(
+        project.cell(&mut tx, "cip_unsettled_amount").await.unwrap(),
+        Cell::Decimal(dec("100"))
+    );
+    assert_eq!(b.balances(&mut tx).await, [Decimal::ZERO; 4]);
+    assert_eq!(balance(&mut tx, b.cip).await, dec("100"));
+
+    // neither side of the reversed settlement is reversed again, and the empty asset stays closed
+    for link in ["move_id", "reversal_move_id"] {
+        let booking = structure.related(&mut tx, link).await.unwrap();
+        let text = refused(&mut tx, &booking, "action_reverse").await;
+        assert!(text.contains("was reversed"), "{text}");
+    }
+    let text = refused(&mut tx, &hall, "action_reopen").await;
+    assert!(text.contains("has no value"), "{text}");
+
     tx.rollback().await.unwrap();
     drop(tx);
     h.cleanup().await.unwrap();

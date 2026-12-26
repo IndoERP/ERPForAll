@@ -83,6 +83,7 @@ Budget Availability Control monitors commitments (Purchase Orders) and actuals (
 4. **Capitalize Construction in Progress (CIP)**:
    * Accumulate capital project costs on a CIP asset while under construction.
    * When commissioned, open **Accounting → CIP Settlements** to settle accumulated CIP costs into one or more final depreciable Fixed Assets.
+   * **Reverse Settlement** takes a settlement back. If a later settlement added cost to the asset that an earlier one created, reverse the later one first.
 5. **Sell, Scrap or Close an Asset**:
    * Post the depreciation that is due up to the day of the disposal.
    * On the running or closed asset, enter the **Disposal Date** (leave it empty for today) and the **Disposal Gain/Loss Account**, then click **Dispose / Scrap**. The entry removes the cost and the accumulated depreciation and posts the remaining book value to that account.
