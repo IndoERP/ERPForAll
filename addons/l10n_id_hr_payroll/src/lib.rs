@@ -712,6 +712,7 @@ impl CalcRow<'_> {
                             .checked_sub(paid.monthly.withheld)
                             .ok_or_else(|| Error::validation("Monthly withholding overflow."))?
                     }
+                    "daily" if gross == 0 && self.input("ID_PAY_DAYS")?.is_none() => 0,
                     "daily" => {
                         let days = self.input("ID_PAY_DAYS")?.ok_or_else(|| {
                             Error::validation("Set ID_PAY_DAYS for a non-monthly temporary worker.")

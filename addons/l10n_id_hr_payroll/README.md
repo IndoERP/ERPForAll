@@ -20,7 +20,7 @@ Install `l10n_id_hr_payroll`, select an IDR company, create an empty salary stru
 | `ID_PKWT_TAX_TREATMENT`, `ID_PRIOR_SEVERANCE` | For an actual PKWT payment the payroll operator must classify the event. Value 1 includes the payment in ordinary taxable wages. Value 2 selects the PP 68/2009 final severance schedule for eligible payments made within two calendar years and requires confirmed earlier installments for the same entitlement, including explicit zero. `ID_PPH21_FINAL` is withheld separately and excluded from annual employee income. File the separate final withholding certificate for that payment. |
 | `ID_YTD_GROSS`, `ID_YTD_DEDUCTION`, `ID_YTD_WITHHELD` | Taxable gross, tax deductions and withheld PPh 21 of the earlier months of the calendar year that have no Indonesian payslip. Enter all three, zero included. See [Pay outside the Indonesian payslips](#pay-outside-the-indonesian-payslips). |
 | `ID_MTD_GROSS`, `ID_MTD_DEDUCTION`, `ID_MTD_WITHHELD` | The same amounts of pay earlier in the month of the batch. |
-| `ID_PAY_DAYS` | Number of days covered by a non-monthly temporary worker's payment for daily TER or progressive withholding. |
+| `ID_PAY_DAYS` | Number of days covered by a non-monthly temporary worker's payment for daily TER or progressive withholding. Not needed for a worker who gets nothing in the batch. |
 
 Employer JKN, JKK and JKM enter the employee's taxable gross. Employee JHT, JP and eligible religious contributions enter the annual deductions. JKP is informational and financed by government funding and recomposition. When mapping payroll accounts, distinguish employee withholding, employer expense, and informational totals.
 
