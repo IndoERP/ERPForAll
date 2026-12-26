@@ -110,7 +110,15 @@ fn a_settled_project_takes_the_costs_and_credits_that_come_later() {
 async fn later_costs() {
     let fx = installed().await;
     let company = fx.company;
-    let mut tx = fx.orm.begin(SUPERUSER_ID).await.unwrap();
+    let mut tx = erp_testkit::begin_audited_fixture(&fx.orm, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE res_company SET allow_posted_reset = true WHERE id = $1",
+        &[&company],
+    )
+    .await
+    .unwrap();
     let l = ledger_accounts(&mut tx, company).await;
     let building = category(&mut tx, company, &l, "CLS-BLDG", "normal").await;
     let (hall, rule) = project(&mut tx, company, &l, "New hall", building).await;
