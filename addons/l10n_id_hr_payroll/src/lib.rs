@@ -722,8 +722,7 @@ impl CalcRow<'_> {
                                 "Service start is after this tax period.",
                             ));
                         }
-                        let first =
-                            prior.first_month(recipient, if sy == y { sm } else { 1 }, m);
+                        let first = prior.first_month(recipient, if sy == y { sm } else { 1 }, m);
                         let unknown = prior.unknown_months(recipient, first, m);
                         if !unknown.is_empty() {
                             let unknown: Vec<&str> =
@@ -1064,7 +1063,11 @@ async fn last_days(
         .search(
             tx,
             &Domain::and([
-                Domain::condition("id", Operator::In, terms.keys().copied().collect::<Vec<_>>())?,
+                Domain::condition(
+                    "id",
+                    Operator::In,
+                    terms.keys().copied().collect::<Vec<_>>(),
+                )?,
                 Domain::condition("departure_date", Operator::Ne, false)?,
                 Domain::condition("active", Operator::In, vec![true, false])?,
             ]),
@@ -1074,7 +1077,8 @@ async fn last_days(
         .ids()
         .into_iter()
         .filter_map(|employee| {
-            let ends: Option<Vec<Date>> = terms.get(&employee)?.iter().map(|(_, end)| *end).collect();
+            let ends: Option<Vec<Date>> =
+                terms.get(&employee)?.iter().map(|(_, end)| *end).collect();
             Some((employee, ends?.into_iter().max()?))
         })
         .collect())

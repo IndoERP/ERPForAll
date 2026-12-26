@@ -265,8 +265,14 @@ async fn companies(count: usize) -> (TestDb, Orm, Vec<i64>) {
 async fn a_setup_error_names_its_employees(mut office: Office) {
     for (name, vals) in [
         ("Complete", RawVals::new()),
-        ("First in JKN", RawVals::new().set_cell("id_jkn", Cell::Bool(true))),
-        ("Second in JKN", RawVals::new().set_cell("id_jkn", Cell::Bool(true))),
+        (
+            "First in JKN",
+            RawVals::new().set_cell("id_jkn", Cell::Bool(true)),
+        ),
+        (
+            "Second in JKN",
+            RawVals::new().set_cell("id_jkn", Cell::Bool(true)),
+        ),
     ] {
         let person = office.employee(name).await;
         office.contract(person, day(2026, 1, 1), vals).await;
@@ -286,8 +292,7 @@ async fn a_setup_error_names_its_employees(mut office: Office) {
 async fn approvals_of_the_month_count_whatever_their_dates(mut office: Office) {
     let position = |person: i64| json!({ person.to_string(): { "Position": "Staff" } });
     let person = office.employee("March bonus").await;
-    let march_only =
-        RawVals::new().set_cell("date_end", Cell::Date(day(2026, 3, 31)));
+    let march_only = RawVals::new().set_cell("date_end", Cell::Date(day(2026, 3, 31)));
     office.contract(person, day(2026, 3, 1), march_only).await;
     let salary = office.month(3, &[]).await;
     office.approve(&salary).await;
@@ -300,7 +305,10 @@ async fn approvals_of_the_month_count_whatever_their_dates(mut office: Office) {
     assert_eq!(tax, -1_600_000);
     assert_eq!(kept["already_withheld"], 200_000);
     for (batch, gross) in [(&bonus, 20_000_000), (&salary, 10_000_000)] {
-        let file = office.export(batch, "bpmp", position(person)).await.unwrap();
+        let file = office
+            .export(batch, "bpmp", position(person))
+            .await
+            .unwrap();
         assert!(file.contains(&format!("<Gross>{gross}</Gross>")), "{file}");
     }
 
@@ -338,9 +346,8 @@ async fn each_recipient_type_is_settled_on_its_own(mut office: Office) {
             .set_cell("id_ptkp", Cell::Str("TK/0".into()))
     };
     let person = office.employee("Permanent since June").await;
-    let until = |vals: RawVals, month, last| {
-        vals.set_cell("date_end", Cell::Date(day(2026, month, last)))
-    };
+    let until =
+        |vals: RawVals, month, last| vals.set_cell("date_end", Cell::Date(day(2026, month, last)));
     office
         .contract(person, day(2026, 4, 1), until(kind("professional"), 5, 31))
         .await;
@@ -348,7 +355,11 @@ async fn each_recipient_type_is_settled_on_its_own(mut office: Office) {
     office.contract(person, day(2026, 6, 1), since_april).await;
     let switched = office.employee("Permanent since 16 June").await;
     office
-        .contract(switched, day(2026, 6, 1), until(kind("professional"), 6, 15))
+        .contract(
+            switched,
+            day(2026, 6, 1),
+            until(kind("professional"), 6, 15),
+        )
         .await;
     office
         .contract(switched, day(2026, 6, 16), until(kind("employee"), 6, 30))
@@ -478,8 +489,7 @@ async fn pay_on_another_structure_is_entered_once(mut office: Office) {
         .set_cell("payroll_structure_id", Cell::Id(plain))
         .set_cell("date_end", Cell::Date(day(2026, 11, 15)));
     office.contract(person, day(2026, 10, 1), trainee).await;
-    let since_october =
-        RawVals::new().set_cell("id_service_start", Cell::Date(day(2026, 10, 1)));
+    let since_october = RawVals::new().set_cell("id_service_start", Cell::Date(day(2026, 10, 1)));
     office
         .contract(person, day(2026, 11, 16), since_october)
         .await;
@@ -536,10 +546,7 @@ async fn pay_on_another_structure_is_entered_once(mut office: Office) {
     let inputs = earlier_pay(freelancer, YTD, [0; 3]);
     let batch = office.batch("adjustment", from, to, &inputs).await;
     let error = office.refused(&batch).await;
-    assert!(
-        error.contains("Freelancer: Remove ID_YTD_GROSS"),
-        "{error}"
-    );
+    assert!(error.contains("Freelancer: Remove ID_YTD_GROSS"), "{error}");
 }
 
 async fn yearly_tax() {
@@ -673,12 +680,13 @@ async fn contract_dates_that_contradict_stop_the_batch(mut office: Office) {
         office.amounts(&june, renewed, "ID_PKWT").await,
         [10_000_000, 0]
     );
-    assert_eq!(
-        office.amounts(&june, open, "ID_BASIC").await,
-        [5_000_000]
-    );
+    assert_eq!(office.amounts(&june, open, "ID_BASIC").await, [5_000_000]);
     office.compute(&july).await;
-    for (person, paid) in [(leaver, vec![]), (renewed, vec![10_000_000]), (open, vec![])] {
+    for (person, paid) in [
+        (leaver, vec![]),
+        (renewed, vec![10_000_000]),
+        (open, vec![]),
+    ] {
         assert_eq!(office.amounts(&july, person, "ID_BASIC").await, paid);
     }
 }
