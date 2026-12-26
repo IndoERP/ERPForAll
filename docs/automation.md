@@ -41,6 +41,9 @@ Scheduled actions run on the background job queue, so at least one server needs 
 (`jobs_run_in_app = true`, see [Deployment](deployment.md#dedicating-a-server-job-runner)). After five failures
 spread over a week or more, a scheduled action switches itself off.
 
+The next run is calculated in the time zone of the scheduler user, or of that user's company when the user has
+none. A monthly action for the 1st at 00:30 therefore runs on the 1st of every month.
+
 A scheduled action has no selected records: `record` is `nil` and `records` is empty. The script searches for
 what it works on.
 

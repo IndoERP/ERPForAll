@@ -288,10 +288,10 @@ async fn settle(
              (extract(epoch FROM c.first_failure_date AT TIME ZONE 'UTC'))::int8, \
              (extract(epoch FROM c.nextcall AT TIME ZONE 'UTC') * 1000000)::int8, \
              c.interval_number, c.interval_type, c.active, \
-             COALESCE(p.tz, 'UTC'), s.name \
+             COALESCE(NULLIF(u.tz, ''), NULLIF(o.tz, ''), 'UTC'), s.name \
              FROM ir_cron c JOIN ir_act_server s ON s.id = c.ir_actions_server_id \
              LEFT JOIN res_users u ON u.id = c.user_id \
-             LEFT JOIN res_partner p ON p.id = u.partner_id WHERE c.id = $1",
+             LEFT JOIN res_company o ON o.id = u.company_id WHERE c.id = $1",
             &[&cron_id],
         )
         .await?;

@@ -678,6 +678,68 @@ async fn another_user_for_a_cron_needs_the_elevation_that_m3_audit_provides() {
     assert_eq!(job(&h, own, "run_as_user").await, "7");
 }
 
+/// A monthly action of the first of the month at 01:00 in Jakarta is on the last day of the month
+/// before in UTC. It stays on the first: by the user's zone, else by the zone of their company.
+#[tokio::test]
+async fn a_monthly_cron_keeps_its_day_in_the_time_zone_of_its_user() {
+    let _serial = SERIAL.lock().await;
+    let h = harness().await;
+    let a = action(&h).await;
+    let mut tx = h.begin().await.unwrap();
+    let currency = erp_testkit::fixtures::seed_currency_in(&mut tx)
+        .await
+        .unwrap();
+    let company = RawVals::new()
+        .set_cell("name", Cell::Str("Jakarta".into()))
+        .set_cell("currency_id", Cell::Id(currency))
+        .set_cell("tz", Cell::Str("Asia/Jakarta".into()));
+    let companies = tx.env().records("res.company").unwrap();
+    let company = companies
+        .create(&mut tx, vec![company])
+        .await
+        .unwrap()
+        .ids()[0];
+    tx.commit().await.unwrap();
+    exec(
+        &h,
+        &format!(
+            "INSERT INTO res_users (id, name, login, active, share, tz, company_id) \
+             OVERRIDING SYSTEM VALUE VALUES (7, 'u7', 'u7', true, false, 'Asia/Jakarta', {company}), \
+             (9, 'u9', 'u9', true, false, NULL, {company}), (11, 'u11', 'u11', true, false, 'UTC', {company}); \
+             INSERT INTO res_company_users_rel (user_id, cid) \
+             SELECT id, {company} FROM res_users WHERE id IN (7, 9, 11) ON CONFLICT DO NOTHING"
+        ),
+    )
+    .await;
+    for (user, day) in [(7, "1"), (9, "1"), (11, "29")] {
+        script(&[Step::default()]);
+        let extra = [("interval_type", Cell::Str("months".into()))];
+        let id = cron(&h, a, user, &extra).await.unwrap();
+        exec(
+            &h,
+            &format!(
+                "UPDATE ir_cron SET nextcall = '2026-02-28 18:00:00' WHERE id = {id}; \
+                 UPDATE erp_job SET run_after = clock_timestamp() - interval '1 minute' \
+                 WHERE dedup_key = 'base.cron:{id}'"
+            ),
+        )
+        .await;
+        assert_eq!(run_due(&h).await, 1);
+        assert_eq!(
+            cell(
+                &h,
+                &format!(
+                    "SELECT to_char(nextcall + interval '7 hours', 'FMDD HH24:MI') FROM ir_cron \
+                     WHERE id = {id} AND nextcall > clock_timestamp() AT TIME ZONE 'UTC'"
+                )
+            )
+            .await,
+            format!("{day} 01:00"),
+            "user {user}"
+        );
+    }
+}
+
 const REFUSED: &str = "choosing another user than your own for a scheduled action needs the \
     'jobs.enqueue_as' elevation, which is recorded by the audit trail of a later release; that hook is \
     not available yet, so the change is refused";
