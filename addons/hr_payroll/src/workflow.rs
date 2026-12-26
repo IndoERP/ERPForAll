@@ -338,8 +338,9 @@ async fn employee_names(tx: &mut Transaction, env: &Env, domain: Json) -> Result
     }
     Ok((!found.is_empty()).then_some(names))
 }
-/// A contract without a salary structure is outside payroll. When the same employee has a structure
-/// on another contract, the field was forgotten and part of the pay would be missing.
+/// A contract without a salary structure is outside payroll. When it follows or overlaps a contract
+/// of the same employee with a structure, the field was forgotten and part of the pay would be
+/// missing. Somebody who left payroll earlier is not named.
 async fn refuse_contracts_without_structure(
     tx: &mut Transaction,
     env: &Env,
@@ -347,7 +348,8 @@ async fn refuse_contracts_without_structure(
     first: Date,
     last: Date,
 ) -> Result<()> {
-    let unpaid = rows(
+    let mut unpaid = BTreeMap::<i64, Date>::new();
+    for row in rows(
         tx,
         env,
         "hr.employee.version",
@@ -360,24 +362,46 @@ async fn refuse_contracts_without_structure(
             ["date_end", "=", false],
             ["date_end", ">=", first.to_string()]
         ]),
-        &["employee_id"],
+        &["employee_id", "date_start"],
     )
     .await?
-    .iter()
-    .map(|row| id(row, "employee_id"))
-    .collect::<Result<BTreeSet<_>>>()?;
+    {
+        let start = date(&row, "date_start")?;
+        unpaid
+            .entry(id(&row, "employee_id")?)
+            .and_modify(|earliest| *earliest = start.min(*earliest))
+            .or_insert(start);
+    }
     if unpaid.is_empty() {
         return Ok(());
     }
-    let forgotten = json!([
-        ["id", "in", unpaid],
-        ["active", "in", [true, false]],
-        [
-            "version_ids",
-            "any",
-            [["payroll_structure_id", "!=", false]]
-        ]
-    ]);
+    let mut forgotten = BTreeSet::new();
+    for row in rows(
+        tx,
+        env,
+        "hr.employee.version",
+        json!([
+            ["company_id", "=", company],
+            ["state", "in", ["running", "expired"]],
+            ["date_start", "<=", last.to_string()],
+            ["payroll_structure_id", "!=", false],
+            ["employee_id", "in", unpaid.keys().collect::<Vec<_>>()]
+        ]),
+        &["employee_id", "date_end"],
+    )
+    .await?
+    {
+        let employee = id(&row, "employee_id")?;
+        let left_earlier = matches!(
+            (row.get("date_end"), unpaid.get(&employee)),
+            (Some(Value::Date(end)), Some(start))
+                if *end < first && end.days() + 1 < start.days()
+        );
+        if !left_earlier {
+            forgotten.insert(employee);
+        }
+    }
+    let forgotten = json!([["id", "in", forgotten], ["active", "in", [true, false]]]);
     if let Some(names) = employee_names(tx, env, forgotten).await? {
         return Err(Error::validation(format!(
             "These employees have a contract in this period without a salary structure: {names}. Set the Salary structure on that contract, or choose a Structure on the batch to pay only that structure."
