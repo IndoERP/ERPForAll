@@ -969,7 +969,7 @@ mod tests {
             taken_back: vec![9],
         };
         let mut last = cost.differences(Decimal::ZERO).unwrap();
-        for total in 1..=200 {
+        for total in 1..=200_i64 {
             let next = cost.differences(total.into()).unwrap();
             assert_eq!(next.iter().sum::<Decimal>(), total.into());
             assert!(next.iter().zip(&last).all(|(now, then)| now >= then));
