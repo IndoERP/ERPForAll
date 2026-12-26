@@ -95,20 +95,27 @@ fn html(text: &str, origin: &str, open: &str) -> String {
     // The template is plain text. Only URLs generated on our own HTTPS origin become links.
     let prefix = format!("{origin}/erp/mailing/");
     let mut out = String::from("<div style=\"white-space:pre-wrap\">");
-    for part in text.split_inclusive(char::is_whitespace) {
-        let word = part.trim_end();
-        let known = word
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.split_once('/'))
-            .filter(|(action, token)| matches!(*action, "c" | "u") && token_valid(token));
-        if known.is_some() {
-            let link = escaped(word);
-            out.push_str(&format!("<a href=\"{link}\">{link}</a>"));
-            out.push_str(&escaped(&part[word.len()..]));
+    let mut rest = text;
+    while let Some(at) = rest.find(&prefix) {
+        out.push_str(&escaped(&rest[..at]));
+        rest = &rest[at..];
+        // A link ends with its code. The full stop or bracket after it belongs to the sentence.
+        let link = rest.get(..prefix.len() + 34).filter(|url| {
+            let code = &url[prefix.len()..];
+            code.strip_prefix("c/")
+                .or_else(|| code.strip_prefix("u/"))
+                .is_some_and(token_valid)
+        });
+        let part = link.unwrap_or(&prefix);
+        rest = &rest[part.len()..];
+        let part = escaped(part);
+        if link.is_some() {
+            out.push_str(&format!("<a href=\"{part}\">{part}</a>"));
         } else {
-            out.push_str(&escaped(part));
+            out.push_str(&part);
         }
     }
+    out.push_str(&escaped(rest));
     out.push_str(&format!(
         "</div><img alt=\"\" width=\"1\" height=\"1\" src=\"{}/erp/mailing/o/{open}\">",
         escaped(origin)
@@ -303,6 +310,29 @@ mod tests {
         assert!(message.contains(&format!("href=\"{origin}/erp/mailing/u/{code}\"")));
         assert!(message.contains(&format!("src=\"{origin}/erp/mailing/o/{code}\"")));
         assert!(!token_valid("../test"));
+    }
+    #[test]
+    fn a_link_inside_a_sentence_keeps_its_punctuation_outside() {
+        let origin = "https://newsletter.erpforall.example.id";
+        let code = "0123456789abcdef0123456789abcdef";
+        let url = format!("{origin}/erp/mailing/c/{code}");
+        let link = format!("<a href=\"{url}\">{url}</a>");
+        let message = html(&format!("Buka {url}. ({url}) <{url}>\n{url}"), origin, code);
+        assert!(
+            message.contains(&format!(
+                ">Buka {link}. ({link}) &lt;{link}&gt;\n{link}</div>"
+            )),
+            "{message}"
+        );
+        // Neither another path of this server nor a cut code becomes a link.
+        for text in [
+            format!("{origin}/erp/mailing/o/{code} é"),
+            format!("{origin}/erp/mailing/c/{}é", &code[1..]),
+            format!("{origin}/erp/mailing/"),
+        ] {
+            let message = html(&text, origin, code);
+            assert!(message.contains(&format!(">{text}</div>")), "{message}");
+        }
     }
 }
 
