@@ -109,6 +109,11 @@ function cashRetryExpired(movement: CashMovementIntent): boolean {
   return age < 0 || age >= CASH_MOVEMENT_RETRY_MS;
 }
 
+/** A paid receipt of this device that the ERP has not accepted or refused yet. */
+function isWaiting(item: QueuedTransaction): boolean {
+  return item.status === "queued" || item.status === "sending" || item.status === "unknown";
+}
+
 interface ActiveTender extends TenderInput {
   readonly methodName: string;
   readonly kind: "cash" | "bank" | "voucher";
@@ -296,6 +301,7 @@ export async function terminal(
   let recordingMovement = false;
   let closeCountedInput = "";
   let closeNoteInput = "";
+  let closingShift = false;
   let lateReviewOrders: PosOrderSummary[] = [];
   let lateReviewTargetSessionId: number | null = null;
 
@@ -746,7 +752,7 @@ export async function terminal(
             sessionId: s.id,
           });
           const q = await storage.getQueue(pk);
-          pending += q.filter(i => i.status === "queued" || i.status === "sending" || i.status === "unknown").length;
+          pending += q.filter(isWaiting).length;
         }
         pendingCountsByRegister.set(reg.id, pending);
       }
@@ -1092,6 +1098,30 @@ export async function terminal(
     render();
   }
 
+  async function closeShift(counted: string, note: string): Promise<void> {
+    const partition = currentPartitionKey();
+    if (closingShift || !partition || !activeSession || !activeRegister) return;
+    closingShift = true;
+    clearAlert();
+    try {
+      const parsed = parseUserDecimal(counted, locale);
+      if (!parsed || parsed.isNegative()) throw new Error("Enter a nonnegative counted cash amount.");
+      // After closing, the server refuses a receipt that is still on its way.
+      await queueCoordinator?.drainOnce(true);
+      const waiting = (await storage.getQueue(partition)).filter(isWaiting).length;
+      if (waiting > 0) {
+        throw new Error(t("{count} paid receipt(s) of this shift are not in ERP yet. Open Sync Queue and press Check Status, then close the shift.", { count: waiting }));
+      }
+      activeSession = await api.closeSession(activeSession.id, activeRegister.company_id[0], parsed.normalize().toString(), note.trim());
+      announce(t("Shift closed."));
+    } catch (err) {
+      setError(err);
+    } finally {
+      closingShift = false;
+      render();
+    }
+  }
+
   async function restorePendingMovement(partition: string): Promise<void> {
     pendingMovement = await storage.getMeta<CashMovementIntent>(partition, "cash_movement");
     if (pendingMovement) {
@@ -1225,7 +1255,7 @@ export async function terminal(
 
   async function leaveRegister(destination: "registers" | "overview"): Promise<void> {
     if (leavingRegister) return;
-    if (submittingPayment || recordingMovement || tenders.length > 0) {
+    if (submittingPayment || recordingMovement || closingShift || tenders.length > 0) {
       setError(new Error(t("Finish the payment or cash movement, or remove its tenders before leaving.")));
       return;
     }
@@ -2699,19 +2729,8 @@ export async function terminal(
         noteIn.addEventListener("input", () => { closeNoteInput = noteIn.value; });
         noteField.append(noteIn);
 
-        const closeBtn = button(t("Close Shift"), () => env.run(async () => {
-          const parsed = parseUserDecimal(cntIn.value, locale);
-          if (!parsed || parsed.isNegative()) throw new Error("Enter a nonnegative counted cash amount.");
-          activeSession = await api.closeSession(
-            activeSession!.id,
-            activeRegister!.company_id[0],
-            parsed.normalize().toString(),
-            noteIn.value.trim(),
-          );
-          announce(t("Shift closed."));
-          render();
-        }), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
-        closeBtn.disabled = !online || recordingMovement || pendingMovement !== null;
+        const closeBtn = button(t("Close Shift"), () => env.run(() => closeShift(cntIn.value, noteIn.value)), "pos-btn pos-btn-primary pos-btn-lg pos-btn-block");
+        closeBtn.disabled = !online || closingShift || recordingMovement || pendingMovement !== null;
         closeCard.append(cntField, noteField, closeBtn);
       } else if (activeSession.closing_journal_id) {
         const journalBtn = button(t("View Closing Journal"), () => env.run(() => env.open({

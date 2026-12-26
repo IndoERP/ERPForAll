@@ -41,6 +41,9 @@ async function openTestShift(options: {
   otherCashier?: "open" | "scheduled";
   ownVisible?: boolean;
   longHistory?: boolean;
+  memberService?: boolean;
+  /** Answers before the ordinary fixture does. */
+  rpc?: (path: string, body: Record<string, unknown>, init?: RequestInit) => Response | undefined;
 } = {}) {
   const host = document.createElement("main");
   const controls = document.createElement("div");
@@ -75,6 +78,8 @@ async function openTestShift(options: {
     const path = String(input);
     const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
     const ok = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    const special = options.rpc?.(path, body, init);
+    if (special) return special;
 
     if (path.endsWith("/pos.config/search_read")) {
       return ok([{
@@ -588,5 +593,49 @@ test("retail stepper keeps rapid taps and compact navigation exposes its state",
     expect(host.querySelector(".pos-pane-cart h2")?.textContent).toBe("Cart (3)");
   } finally {
     handle.dispose();
+  }
+});
+
+type Shift = Awaited<ReturnType<typeof openTestShift>>;
+
+const scan = async (shift: Shift, id: string, value = "8990000000018") => {
+  shift.bridge.emitScan({ device_id: "usb-1", scan_event_id: id, value });
+  await shift.flush();
+};
+const press = async (shift: Shift, label: string) => {
+  shift.findBtn(label).click();
+  await shift.flush();
+};
+const type = (shift: Shift, placeholder: string, value: string) => {
+  const input = shift.host.querySelector<HTMLInputElement>(`input[placeholder="${placeholder}"]`)!;
+  input.value = value;
+  input.dispatchEvent(new Event("input"));
+};
+const lines = (shift: Shift) => [...shift.host.querySelectorAll(".pos-cart-row")].map(row => row.textContent);
+
+test("the shift closes only after its paid receipts arrived in ERP", async () => {
+  let answer = () => Response.json({}, { status: 503 });
+  const shift = await openTestShift({
+    submit: () => answer(),
+    rpc: path => path.endsWith("/pos.order/search_read") ? Response.json([]) : undefined,
+  });
+  const close = async () => {
+    await press(shift, "Cash & Close");
+    type(shift, "Counted cash", "290000");
+    [...shift.host.querySelectorAll("button")].filter(b => b.textContent?.trim() === "Close Shift").at(-1)!.click();
+    await shift.flush();
+  };
+  try {
+    await tenderJakartaSale(shift);
+    await press(shift, "Receive Rp90,000");
+    await close();
+    expect(shift.closeCalled).toBe(false);
+    expect(shift.host.querySelector('[role="alert"]')?.textContent).toContain("1 paid receipt(s) of this shift are not in ERP yet.");
+    answer = () => Response.json(JAKARTA_SUBMIT_FIXTURE);
+    await close();
+    expect((await shift.storage.getQueue(partition))[0]?.status).toBe("acknowledged");
+    expect(shift.closeCalled).toBe(true);
+  } finally {
+    shift.handle.dispose();
   }
 });

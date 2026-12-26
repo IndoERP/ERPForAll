@@ -29,6 +29,7 @@ const ID_CATALOG: Readonly<Record<string, string>> = {
   "Restaurant": "Restoran",
   "Back to Registers": "Kembali ke Gerai",
   "Switch register": "Ganti gerai",
+  "{count} paid receipt(s) of this shift are not in ERP yet. Open Sync Queue and press Check Status, then close the shift.": "{count} struk lunas pada shift ini belum masuk ERP. Buka Antrean Kirim dan tekan Periksa Status, lalu tutup shift.",
   "Finish the payment or cash movement, or remove its tenders before leaving.": "Selesaikan pembayaran atau mutasi kas, atau hapus metode pembayaran sebelum keluar.",
   "Device storage is unavailable. Complete or discard the cart before leaving POS.": "Penyimpanan perangkat tidak tersedia. Selesaikan atau kosongkan keranjang sebelum keluar dari POS.",
   "Device storage is unavailable. Complete or discard held carts before leaving POS.": "Penyimpanan perangkat tidak tersedia. Selesaikan atau buang keranjang tertahan sebelum keluar dari POS.",
