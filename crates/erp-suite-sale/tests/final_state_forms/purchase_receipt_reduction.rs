@@ -1212,3 +1212,44 @@ fn received_goods_are_put_away_while_the_vendor_owes_the_rest() {
         db.cleanup().await.unwrap();
     });
 }
+
+
+#[test]
+fn cancelling_after_the_last_return_preserves_receipts_and_closes_open_backorders() {
+    run(async {
+        let (db, orm, buyer) = installed().await;
+        let fx = fixture(&orm).await;
+        let mut tx = orm.begin_with(buyer, Context::new().with_company_id(fx.company)).await.unwrap();
+        let (line, receipt) = confirm_order(&mut tx, &fx, 10).await;
+        let order = line.related(&mut tx, "order_id").await.unwrap();
+        receive(&mut tx, &receipt, 6).await;
+        let blocked = async |tx: &mut Transaction| {
+            tx.invalidate_records(&order, Some(&["cancel_blocked"])).await.unwrap();
+            order.cell(tx, "cancel_blocked").await.unwrap()
+        };
+        let (first, moves) = reverse(&mut tx, &receipt, "action_return").await;
+        set_demand(&mut tx, &moves[0], 5).await;
+        finish(&mut tx, &first).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(1.into()));
+        assert_eq!(blocked(&mut tx).await, Cell::Bool(true));
+        assert!(order.call::<_, ()>(&mut tx, "button_cancel", ()).await.is_err());
+        let (last, moves) = reverse(&mut tx, &receipt, "action_return").await;
+        set_demand(&mut tx, &moves[0], 1).await;
+        finish(&mut tx, &last).await;
+        assert_eq!(received(&mut tx, &line).await, Cell::Decimal(0.into()));
+        assert_eq!(blocked(&mut tx).await, Cell::Bool(false));
+        for _ in 0..2 {
+            order.call::<_, ()>(&mut tx, "button_cancel", ()).await.unwrap();
+            assert_eq!(order.cell(&mut tx, "state").await.unwrap(), Cell::Str("cancel".into()));
+            let demand = chain_demand(&mut tx, receipt.int().unwrap()).await;
+            assert_eq!(demand.len(), 2);
+            assert_eq!(demand[0].0, "done");
+            assert_eq!(demand[1].0, "cancel");
+        }
+        assert!(last.call::<_,Value>(&mut tx, "action_exchange", ()).await.is_err());
+        tx.rollback().await.unwrap();
+        drop(tx);
+        drop(orm);
+        db.cleanup().await.unwrap();
+    });
+}

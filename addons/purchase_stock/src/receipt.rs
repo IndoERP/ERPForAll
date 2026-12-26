@@ -744,9 +744,8 @@ impl PurchaseOrderReceipt {
         .await
     }
 
-    /// Cancel the open direct receipt as part of cancelling the associated purchase order. A done
-    /// receipt refuses the cancel by name: stricter than the reference, which cancels the order
-    /// and leaves the received goods on a done receipt of a cancelled order.
+    /// Keep completed receipts and returns as history. A fully returned order can
+    /// cancel the outstanding demand, including each open receipt backorder.
     #[method(override)]
     async fn _action_cancel(
         this: &RecordSet<PurchaseOrder>,
@@ -756,34 +755,36 @@ impl PurchaseOrderReceipt {
         let orders = this.as_records().clone();
         orders.check_access(tx, Operation::Write).await?;
         tx.savepoint(async move |tx| {
+            let held = retained_receipts(tx, &orders.ids()).await?;
+            if let Some((_, picking)) = held.first() {
+                return Err(Error::user(done_receipt(tx, orders.env(), *picking).await?));
+            }
             let rows = tx.query(
-                "SELECT l.company_id,p.id,p.state, \
-                        EXISTS(SELECT 1 FROM stock_picking child WHERE child.backorder_id=p.id),l.picking_id
-                 FROM purchase_stock_receipt_link l LEFT JOIN stock_warehouse_transfer_stage stage ON stage.root_id=l.picking_id
-                 JOIN stock_picking p ON p.id=COALESCE(stage.picking_id,l.picking_id) AND p.company_id=l.company_id
-                 WHERE l.order_id=ANY($1) ORDER BY l.company_id,l.picking_id,stage.step DESC NULLS LAST,p.id",
+                "WITH RECURSIVE receipts AS (
+                    SELECT company_id,picking_id FROM purchase_stock_receipt_link WHERE order_id=ANY($1)
+                    UNION
+                    SELECT r.company_id,c.id FROM receipts r JOIN stock_picking c
+                      ON c.backorder_id=r.picking_id AND c.company_id=r.company_id
+                ), transfers AS (
+                    SELECT company_id,picking_id,1 AS step FROM receipts
+                    UNION ALL
+                    SELECT l.company_id,s.picking_id,s.step FROM purchase_stock_receipt_link l
+                    JOIN stock_warehouse_transfer_stage s ON s.root_id=l.picking_id AND s.step>1
+                    WHERE l.order_id=ANY($1)
+                )
+                SELECT t.company_id,p.id,t.step>1 FROM transfers t
+                JOIN stock_picking p ON p.id=t.picking_id AND p.company_id=t.company_id
+                WHERE p.state NOT IN ('done','cancel') ORDER BY t.company_id,t.step DESC,p.id DESC",
                 &[&orders.ids()],
             ).await?;
             for row in rows {
-                let has_backorder: bool = row.try_get(3).map_err(decode)?;
-                if has_backorder {
-                    return Err(Error::user("A receipt has already been partly completed. Return the received goods before closing the purchase order."));
-                }
-                let state: &str = row.try_get(2).map_err(decode)?;
-                if state == "done" {
-                    let picking: i64 = row.try_get(4).map_err(decode)?;
-                    return Err(Error::user(done_receipt(tx, orders.env(), picking).await?));
-                }
-                if state == "cancel" {
-                    continue;
-                }
                 let company: i64 = row.try_get(0).map_err(decode)?;
                 let picking: i64 = row.try_get(1).map_err(decode)?;
-                let root:i64=row.try_get(4).map_err(decode)?;
+                let internal: bool = row.try_get(2).map_err(decode)?;
                 let scope=company_scope(orders.env(), company);
-                // Only reverse the internal stages created with this order, after the
-                // caller's purchase access check. The receipt itself retains its ACLs.
-                let scope=if picking==root {scope} else {scope.sudo(true)};
+                // Only the order's generated internal transfers use warehouse rights.
+                // The receipt itself and all its backorders retain the caller's ACLs.
+                let scope=if internal {scope.sudo(true)} else {scope};
                 let receipt=scope.records("stock.picking")?.browse([picking])?;
                 let () = receipt.call(tx, "action_cancel", ()).await?;
             }
@@ -792,8 +793,7 @@ impl PurchaseOrderReceipt {
         .await
     }
 
-    /// The orders whose cancel step refuses: those of the base and those with a done receipt or
-    /// a receipt backorder.
+    /// The form uses the same receipt and bill checks as cancellation.
     #[method(override)]
     async fn _cancel_blocked(
         this: &RecordSet<PurchaseOrder>,
@@ -804,20 +804,31 @@ impl PurchaseOrderReceipt {
         let base: Records = sup.call(tx, orders, ()).await?;
         tx.flush().await?;
         let mut blocked: BTreeSet<i64> = base.ids().into_iter().collect();
-        for row in tx
-            .query(
-                "SELECT DISTINCT l.order_id::int8 FROM purchase_stock_receipt_link l \
-                 JOIN stock_picking p ON p.id = l.picking_id \
-                 WHERE l.order_id = ANY($1) AND (p.state = 'done' \
-                     OR EXISTS (SELECT 1 FROM stock_picking c WHERE c.backorder_id = p.id))",
-                &[&orders.ids()],
-            )
-            .await?
-        {
-            blocked.insert(row.try_get::<_, i64>(0).map_err(decode)?);
+        for (order, _) in retained_receipts(tx, &orders.ids()).await? {
+            blocked.insert(order);
         }
         orders.browse(blocked)
     }
+}
+
+/// A historical receipt may stay on a cancelled order only after all goods went
+/// back to the supplier. A pending replacement still belongs to that order.
+async fn retained_receipts(tx: &mut Transaction, orders: &[i64]) -> Result<Vec<(i64, i64)>> {
+    tx.flush().await?;
+    tx.query(
+        "SELECT l.order_id,l.picking_id FROM purchase_stock_receipt_link l
+         JOIN stock_picking p ON p.id=l.picking_id AND p.company_id=l.company_id
+         WHERE l.order_id=ANY($1) AND p.state='done' AND (
+            EXISTS (SELECT 1 FROM purchase_order_line line WHERE line.order_id=l.order_id
+                AND (line.qty_received<>0 OR line.qty_invoiced<>0))
+            OR EXISTS (SELECT 1 FROM purchase_stock_receipt_move_link ml
+                JOIN purchase_order_line line ON line.id=ml.purchase_line_id
+                JOIN stock_move m ON m.backorder_root_move_id=ml.move_id AND m.state NOT IN ('done','cancel')
+                JOIN stock_picking replacement ON replacement.id=m.picking_id AND replacement.return_id IS NOT NULL
+                WHERE line.order_id=l.order_id))
+         ORDER BY l.order_id,l.picking_id",
+        &[&orders],
+    ).await?.iter().map(|row| Ok((row.try_get(0).map_err(decode)?,row.try_get(1).map_err(decode)?))).collect()
 }
 
 /// The refusal of cancelling an order whose receipt `picking` is done, naming the order and,
@@ -847,7 +858,7 @@ async fn done_receipt(tx: &mut Transaction, env: &Env, picking: i64) -> Result<S
         _ => String::new(),
     };
     Ok(format!(
-        "The purchase order {order} cannot be cancelled: its receipt{named} is done. Return the goods instead; the order keeps what was received."
+        "The purchase order {order} cannot be cancelled: its receipt{named} is done. Return all goods and resolve bills and pending replacements first."
     ))
 }
 
@@ -867,6 +878,24 @@ struct PurchasePickingOrigin {
 
 #[methods(StockPicking, addon = "purchase_stock")]
 impl PurchasePickingOrigin {
+    #[method(override)]
+    async fn _guard_return(this: &RecordSet<StockPicking>, tx: &mut Transaction, sup: Super) -> Result<()> {
+        let records = this.as_records();
+        let () = sup.call(tx, records, ()).await?;
+        if !tx.query(
+            "SELECT 1 FROM stock_move m
+             LEFT JOIN stock_move src ON src.id=m.origin_returned_move_id
+             JOIN purchase_stock_receipt_move_link ml ON ml.move_id=coalesce(m.backorder_root_move_id,src.backorder_root_move_id,src.id,m.id)
+             JOIN purchase_order_line l ON l.id=ml.purchase_line_id
+             JOIN purchase_order o ON o.id=l.order_id
+             WHERE m.picking_id=ANY($1) AND o.state='cancel' LIMIT 1",
+            &[&records.ids()],
+        ).await?.is_empty() {
+            return Err(Error::user("A cancelled purchase cannot receive replacement goods."));
+        }
+        Ok(())
+    }
+
     #[compute(depends = ["company_id"], depends_context = ["uid", "allowed_company_ids"])]
     async fn _compute_purchase_order_id(
         this: &RecordSet<StockPicking>,

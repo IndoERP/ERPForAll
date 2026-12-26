@@ -3045,7 +3045,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "purchase_stock/receipt.rs::_action_cancel",
         1,
-        "After the write check on the orders being cancelled, cancels the open transfers found through their `purchase.stock.receipt.link` rows, in the link's company: the receipt itself with the caller's rights, only the internal warehouse transfer stages behind it elevated. A done receipt or a backorder refuses first.",
+        "After the write check on the orders being cancelled, cancels the open transfers found through their `purchase.stock.receipt.link` rows, in the link's company: the receipt and its backorders with the caller's rights, only the generated internal warehouse transfer stages elevated. Received goods, billed quantities or pending replacements prevent cancellation.",
     ),
     (
         "sale_timesheet/history_delivery.rs::adopt",

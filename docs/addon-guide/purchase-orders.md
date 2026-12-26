@@ -61,7 +61,10 @@ order date.
 The hook creates the picking, moves and immutable order/line links in its approval savepoint,
 then uses the standard stock confirmation method. Receipt and move identities have restrictive
 foreign keys. Cancelling the still-open direct receipt uses stock's cancellation operation in
-the same transaction as the order's cancel step. Completing a linked incoming move sets the purchase line's `qty_received` in its purchase unit. The calculation excludes scrap and independent returns, and counts goods that replace returned ones. Attributing purchase credits is a separate contract.
+the same transaction as the order's cancel step. After returning all received goods to the vendor,
+an order without billed quantities or pending exchanges can be cancelled. The receipt and return
+stay on the order and the open backorders are cancelled. Posted bills still block cancellation.
+Completing a linked incoming move sets the purchase line's `qty_received` in its purchase unit. The calculation excludes scrap and independent returns, and counts goods that replace returned ones. Attributing purchase credits is a separate contract.
 
 A confirmed, unlocked order keeps its receipts in line with its lines. What is ordered, less what is
 received (without returns) and what is on an open receipt, gets a receipt. A raised quantity extends the
