@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The steps of a signing request that several scenarios walk, as its sender and its recipients
 //! take them.
-use super::{ORIGINAL_PDF, Outside, REFUSED_PDF, caller, image, json, stage_pdf, upload_counts};
+use super::{
+    ORIGINAL_PDF, Outside, REFUSED_PDF, caller, image, json, prepare_bridge_request, stage_pdf,
+    upload_counts,
+};
 use erp_addon_base::attachments::Uploader;
 use erp_addon_sign::recipient::{PublicAction, PublicReply, execute, issuer};
 use erp_addon_sign::{FieldKind, Placement, RecipientInput};
 use erp_orm::{BeginOptions, Context, Orm, Records, SUPERUSER_ID, UserId, jobs::JobRunner};
-use erp_sdk::{Cell, ErrorKind, RawVals, Result, Transaction, Value as Cellular};
+use erp_sdk::{Cell, Error, ErrorKind, RawVals, Result, Transaction, Value as Cellular};
 use erp_testkit::TestDb;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
 pub(super) struct Office<'a> {
     pub db: &'a TestDb,
@@ -20,6 +23,7 @@ pub(super) struct Office<'a> {
     pub company: i64,
     pub home: i64,
     pub sender: i64,
+    pub admin: i64,
 }
 
 /// One row of the committed state.
@@ -163,6 +167,31 @@ impl Office<'_> {
     /// Run every job that is due, and those that these jobs queue.
     pub async fn run_jobs(&self) {
         while self.runner.tick().await.unwrap().claimed > 0 {}
+    }
+
+    /// The time until the waiting job of `kind` runs, in seconds. It runs now instead.
+    pub async fn skip_wait(&self, kind: &str) -> f64 {
+        let row = row!(
+            self,
+            "UPDATE erp_job j SET run_after=clock_timestamp() FROM (
+                SELECT id,extract(epoch FROM run_after-clock_timestamp())::float8 AS wait
+                FROM erp_job WHERE kind=$1 AND state='ready') w
+             WHERE j.id=w.id RETURNING w.wait",
+            kind
+        );
+        self.run_jobs().await;
+        row.get(0)
+    }
+
+    /// Send a prepared draft and let its only recipient sign it.
+    pub async fn send_and_sign(&self, request: i64, address: &str) {
+        self.press(self.sender, &[self.company], request, "action_send")
+            .await
+            .unwrap();
+        self.run_jobs().await;
+        let session = self.open(address).await;
+        assert_eq!(self.submit(&session, 0, "Agreed").await, "signed");
+        self.run_jobs().await;
     }
 
     /// The public page: it runs as the person the request belongs to, as the served one does.
@@ -377,4 +406,128 @@ pub(super) async fn refusals_come_before_the_last_signature(office: &Office<'_>)
     assert_eq!(office.submit(&session, 0, "Jl. Merdeka 1").await, "signed");
     office.run_jobs().await;
     assert_eq!(office.state(request).await, ("completed".into(), None));
+}
+
+/// A refused PDF ends the sealing with its reason, and the request can be cancelled. A signing
+/// service that does not answer is asked again, and anybody who may write the request goes on.
+pub(super) async fn sealing_ends_or_goes_on(office: &Office<'_>) {
+    let company = [office.company];
+    let fail = |failure: Option<fn() -> Error>| {
+        *office.outside.seal_failure.lock().unwrap() = failure;
+    };
+    let address = "dewi@example.invalid";
+    let refused = office.draft("Refused", &[address]).await;
+    fail(Some(|| Error::validation("The PDF is damaged.")));
+    office.send_and_sign(refused, address).await;
+    let reason = "Refused.pdf: The PDF is damaged. Cancel this request and send a corrected one.";
+    assert_eq!(
+        office.state(refused).await,
+        ("sealing".into(), Some(reason.into()))
+    );
+    let live = row!(
+        office,
+        "SELECT count(*) FROM erp_job WHERE kind='sign.finalize' AND state<>'dead'"
+    );
+    assert_eq!(live.get::<_, i64>(0), 0);
+    office
+        .press(office.sender, &company, refused, "action_cancel")
+        .await
+        .unwrap();
+    assert_eq!(office.state(refused).await.0, "cancelled");
+
+    let address = "eko@example.invalid";
+    let request = office.draft("Outage", &[address]).await;
+    let before = office.outside.seals.load(Ordering::Relaxed);
+    fail(Some(|| {
+        Error::user("The timestamp service is unavailable.")
+    }));
+    office.send_and_sign(request, address).await;
+    for wait in [30.0, 60.0, 120.0, 240.0, 480.0, 480.0, 480.0] {
+        let (state, error) = office.state(request).await;
+        assert_eq!(state, "sealing");
+        assert!(error.unwrap().contains("is tried again by itself"));
+        let waited = office.skip_wait("sign.finalize").await;
+        assert!((wait - 10.0..=wait).contains(&waited), "{waited} of {wait}");
+    }
+    assert_eq!(office.outside.seals.load(Ordering::Relaxed), before + 8);
+    let row = row!(
+        office,
+        "SELECT count(*) FROM erp_job WHERE kind='sign.finalize' AND state<>'dead'"
+    );
+    assert_eq!(row.get::<_, i64>(0), 0);
+
+    fail(None);
+    office
+        .press(office.admin, &company, request, "action_retry_seal")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    assert_eq!(office.state(request).await, ("completed".into(), None));
+    assert_eq!(
+        office.subjects(address).last().unwrap(),
+        "Your signed documents are ready"
+    );
+    for button in ["action_retry_seal", "action_cancel"] {
+        let error = office
+            .press(office.sender, &company, request, button)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Validation, "{button}");
+    }
+}
+
+/// Signed copies that cannot be filed keep the request in Sealing with the reason, and Retry Seal
+/// files them once the cause is gone.
+pub(super) async fn filing_waits_for_its_folder(office: &Office<'_>) {
+    let company = [office.company];
+    let address = "wati@example.invalid";
+    let upload = stage_pdf(office.orm, office.company, office.sender, ORIGINAL_PDF).await;
+    let mut tx = office.begin(office.sender, &company).await;
+    let (request, _, source) = prepare_bridge_request(
+        &mut tx,
+        &upload,
+        "Contracts 2026",
+        office.company,
+        office.home,
+    )
+    .await;
+    let source = source.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    Uploader::flush_outcomes().await;
+    office.prepare(request, &[address]).await;
+    let set_active = async |active: bool| {
+        let mut tx = office.begin(office.sender, &company).await;
+        let folders = tx.env().records("documents.folder").unwrap();
+        folders
+            .browse([source.folder])
+            .unwrap()
+            .write(
+                &mut tx,
+                RawVals::new().set_cell("active", Cell::Bool(active)),
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    set_active(false).await;
+    office.send_and_sign(request, address).await;
+    let (state, error) = office.state(request).await;
+    assert_eq!(state, "sealing");
+    assert_eq!(error.unwrap(), "Choose an active folder.");
+
+    set_active(true).await;
+    office
+        .press(office.sender, &company, request, "action_retry_seal")
+        .await
+        .unwrap();
+    office.run_jobs().await;
+    assert_eq!(office.state(request).await, ("completed".into(), None));
+    let filed = row!(
+        office,
+        "SELECT count(*) FROM documents_document WHERE source_version_id=$1 AND folder_id=$2",
+        source.version,
+        source.folder
+    );
+    assert_eq!(filed.get::<_, i64>(0), 2);
 }

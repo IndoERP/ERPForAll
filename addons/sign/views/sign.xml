@@ -137,8 +137,8 @@
           <button name="action_edit" type="object" string="Prepare PDF and Recipients" class="btn-primary" invisible="state != 'draft'"/>
           <button name="action_send" type="object" string="Send for Signature" invisible="state != 'draft' or not document_ids or not recipient_ids"/>
           <button name="action_remind" type="object" string="Send Reminders" invisible="state != 'sent'"/>
-          <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'sent'"/>
-          <button name="action_retry_seal" type="object" string="Retry Seal" invisible="state != 'sealing' or not seal_error"/>
+          <button name="action_cancel" type="object" string="Cancel Request" invisible="state != 'sent' and (state != 'sealing' or not seal_error)"/>
+          <button name="action_retry_seal" type="object" string="Retry Seal" invisible="state != 'sealing'"/>
           <field name="state" widget="statusbar" statusbar_visible="draft,sent,sealing,completed"/>
         </header>
         <sheet>
