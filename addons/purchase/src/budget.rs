@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! An active budget also counts the orders and requests that were approved before it.
 
+use crate::order::PurchaseOrder;
 use erp_addon_account::budget::AccountBudget;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
+use erp_sdk::{Notice, NoticeKind};
 
 fn db(error: impl std::fmt::Display) -> Error {
     Error::db(format!(
@@ -68,6 +70,48 @@ impl EarlierPurchases {
             // Accounting may not read purchases. Only the amounts reach the budget.
             let env = this.env().with_company(company)?.sudo(true);
             crate::order::record_earlier_exposure(tx, &env, &orders, &requests).await?;
+        }
+        Ok(())
+    }
+}
+
+#[methods(PurchaseOrder, addon = "purchase")]
+impl PurchaseOrder {
+    /// Counts orders that another system confirmed. They exist already, so a strict budget
+    /// reports them instead of refusing them.
+    #[method]
+    async fn _record_restored_commitment(
+        this: &RecordSet<PurchaseOrder>,
+        tx: &mut Transaction,
+    ) -> Result<()> {
+        let orders = this.ids();
+        crate::order::record_earlier_exposure(tx, this.env(), &orders, &[]).await?;
+        let exceeded = tx
+            .query(
+                "SELECT DISTINCT o.name::text, b.name::text, l.name::text
+                 FROM purchase_order_line s
+                 JOIN purchase_order o ON o.id=s.order_id
+                 JOIN account_budget_commitment c ON c.source_model='purchase.order.line'
+                   AND c.source_id=s.id AND c.state IN ('open','partially_billed')
+                 JOIN account_budget_line l ON l.id=c.budget_line_id AND l.avc_status='exceeded'
+                 JOIN account_budget b ON b.id=l.budget_id
+                 WHERE s.order_id=ANY($1::int8[]) ORDER BY 1,2,3",
+                &[&orders],
+            )
+            .await?;
+        for row in exceeded {
+            let [order, budget, line]: [String; 3] = [
+                row.try_get(0).map_err(db)?,
+                row.try_get(1).map_err(db)?,
+                row.try_get(2).map_err(db)?,
+            ];
+            tx.post_notice(Notice::new(
+                NoticeKind::Other,
+                "account.budget",
+                format!(
+                    "Order {order} is recorded, but budget line {budget} / {line} is now exceeded. Raise the budget or cancel an order that is no longer needed."
+                ),
+            ));
         }
         Ok(())
     }
