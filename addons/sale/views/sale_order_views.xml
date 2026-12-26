@@ -188,6 +188,7 @@ The total with taxes and
           <button name="action_confirm" type="object" string="Confirm" data-hotkey="q" class="btn-primary" invisible="state not in ('draft', 'sent')"/>
           <button name="action_configure_sale_bundle" string="Choose components" type="object" invisible="not has_configurable_packages or locked or state not in ('draft','sent')"/>
           <button name="action_open_send_wizard" type="object" string="Send by Email" data-hotkey="g" invisible="state not in ('draft', 'sent')"/>
+          <button name="action_quotation_sent" type="object" string="Mark as Sent" invisible="state != 'draft' or locked"/>
           <button name="action_apply_template" feature_setting="sale.use_quotation_templates" type="object" string="Apply Template" invisible="state not in ('draft', 'sent') or locked or not sale_order_template_id"/>
           <button name="action_add_optional_products" type="object" string="Add Options" invisible="state not in ('draft', 'sent') or locked or not sale_order_option_ids"/>
           <button name="action_open_sign_wizard" feature_setting="sale.portal_confirmation_sign" type="object" string="Sign" invisible="state not in ('draft', 'sent') or locked"/>
@@ -196,6 +197,10 @@ The total with taxes and
           <button name="action_open_coupon_wizard" type="object" string="Coupon" invisible="state not in ('draft', 'sent') or locked"/>
           <button name="action_open_invoice_wizard" type="object" string="Create Invoice" class="btn-primary"
                   groups="account.group_account_user" invisible="state != 'sale' or invoicing_closed"/>
+          <button name="action_close_invoicing" type="object" string="Close Invoicing"
+                  invisible="state != 'sale' or invoicing_closed or invoice_status == 'invoiced'"
+                  confirm="Stop invoicing this order? Existing invoices will stay unchanged."/>
+          <button name="action_reopen_order" type="object" string="Reopen Invoicing" invisible="state != 'sale' or not invoicing_closed"/>
           <button name="action_lock" type="object" string="Lock" invisible="state != 'sale' or locked" groups="sales_team.group_sale_manager"/>
           <button name="action_unlock" type="object" string="Unlock" invisible="state != 'sale' or not locked" groups="sales_team.group_sale_manager"/>
           <button name="action_draft" type="object" string="Set to Quotation" invisible="state != 'cancel'"/>

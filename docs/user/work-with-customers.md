@@ -24,7 +24,7 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
 * **Sales User (Own Documents / All Documents)**: Prepares quotations, edits draft order lines, and confirms sales orders.
 * **Sales Administrator**: Configures Sales Settings, Quotation Templates, Pricelists, Discounts & Loyalty, Sales Teams, and locks/unlocks confirmed orders.
 * **Inventory User**: Validates outgoing Delivery Orders and customer return pickings.
-* **Accounting User**: Runs the **Create Invoice** wizard from confirmed Sales Orders, posts Customer Invoices, registers payments, and issues Credit Notes.
+* **Accounting User with Sales access**: Runs the **Create Invoice** wizard from confirmed Sales Orders, posts Customer Invoices, registers payments, and issues Credit Notes.
 
 <a id="create-quote"></a>
 ## Creating a Quotation with Pricelists, Templates, and Optional Products
@@ -36,7 +36,7 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
    * Set **Quantity**, verify **Unit Price** from the pricelist, and apply **Discount (%)** if approved (for example, `5%`).
    * Review live **Subtotal**, **Tax**, **Total**, and **Margin** (`$382.50 / 29.82%`).
 5. Optionally switch to the **Optional Products** tab to recommend cross-sell items alongside the quote.
-6. Click **Save**. ERPForAll assigns a quotation number (for example, `S00021`). You can click **Send by Email** (with **Preview PDF**) to email the formatted quotation directly to the customer.
+6. Click **Save**. ERPForAll assigns a quotation number (for example, `S00021`). You can click **Send by Email** (with **Preview PDF**) to email the formatted quotation directly to the customer. If you already sent the quotation outside ERPForAll, choose **Mark as Sent**. This makes a quotation that requires a signature visible in the customer portal without sending another email.
 
 ![The Sales Quotations list features an interactive single-row dashboard strip with Quotations, Sales Orders, To Invoice cards, and an inline period selector.](../assets/user-manual/sales/quotations-dashboard-strip.webp)
 
@@ -80,6 +80,8 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
    * **Down Payment (fixed amount)**: Bills a fixed advance amount.
 3. Click **Create Draft Invoice**, review the generated Customer Invoice (`INV/...`), click **Confirm** to post, optionally email it via **Send by Email** (with **Preview PDF**), and click **Register Payment** when funds arrive.
 4. If the customer returned part of the shipment, open the posted invoice, click **Credit Note**, enter the return reason, adjust the refunded line quantity (for example, `1` returned unit), and post the partial Credit Note (`RINV/...`).
+
+When you agree to leave part of a confirmed order unbilled, choose **Close Invoicing**. Existing invoices stay unchanged. Use **Reopen Invoicing** to bill again. Setting a cancelled order back to a quotation reopens invoicing and clears the earlier signature.
 
 ![The Create Invoice wizard supports Regular Invoices as well as percentage or fixed-amount Down Payments directly from the Sales Order.](../assets/user-manual/sales/create-invoice-wizard.webp)
 

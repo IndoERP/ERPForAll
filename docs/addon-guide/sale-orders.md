@@ -56,10 +56,10 @@ source state (the error names the orders and their states), and writes through t
 
 | Operation | From | To |
 |---|---|---|
-| `action_quotation_sent` | `draft` | `sent` |
+| `action_quotation_sent` (**Mark as Sent**) | `draft` | `sent` |
 | `action_confirm` | `draft`, `sent` | `sale`, then locked when the setting is on |
 | `action_cancel` | `draft`, `sent`, `sale`, not locked | `cancel` |
-| `action_draft` | `sent`, `cancel` | `draft`, clearing the signature. The earlier acceptance stays in the message history. |
+| `action_draft` | `sent`, `cancel` | `draft`, clearing the signature and reopening invoicing. The earlier acceptance stays in the message history. |
 | `action_lock` | `sale` | locked; Sales administrators only |
 | `action_unlock` | locked | unlocked; Sales administrators only |
 | delete | `draft`, `cancel` | removed |
@@ -134,8 +134,8 @@ lead time (create clears them); the lead time is zero or more.
 | `invoice_status` | `no`, `to invoice`, `upselling` or `invoiced`. |
 | `loyalty_program_id`, `loyalty_card_id`, `loyalty_code`, `loyalty_points` | The promotion, coupon, code and points behind a discount line; set only by `sale.loyalty.coupon.wizard`. |
 
-On the order: `order_line`, `invoicing_closed` (`action_close_invoicing` on confirmed orders,
-`action_reopen_order`), `invoice_status` and `delivery_status` (over goods lines: `pending`,
+The order carries `order_line`, `invoicing_closed` (**Close Invoicing** calls `action_close_invoicing` on confirmed orders,
+**Reopen Invoicing** calls `action_reopen_order`), `invoice_status` and `delivery_status` (over goods lines: `pending`,
 `partial`, `full`).
 
 The derived line fields (`state`, `company_id`, `order_partner_id`, `salesman_id`, `is_downpayment`,

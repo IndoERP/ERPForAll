@@ -383,6 +383,7 @@ impl SaleOrder {
         let cancelled = browse(records, &orders, |order| order.state == "cancel");
         // The acceptance stays in the message history. It does not cover new terms.
         let reset = state("draft")
+            .set_cell("invoicing_closed", Cell::Bool(false))
             .set_cell("signed_by", Cell::Null)
             .set_cell("signed_on", Cell::Null);
         records.write_base(tx, reset).await?;
