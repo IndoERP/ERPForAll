@@ -31,7 +31,7 @@ For API clients, set `bill_dimension_allocation` on the draft expense item. For 
 
 ## Match a bill on the bank statement
 
-In **Bank Reconciliation**, open the statement line and choose **Find invoice or bill**. Search by document number, reference or partner. Selecting a candidate previews the outstanding document balance or unapplied statement amount when both are in the same currency. **Use selected document** stages the match. **Reconcile** applies it to the statement line. Each line can match one document.
+In **Bank Reconciliation**, open the statement line and choose **Find invoice or bill**. Search by document number, reference or partner. Selecting a candidate previews the outstanding document balance or unapplied statement amount when both are in the same currency. **Use selected document** stages the match. **Reconcile** applies it to the statement line. To match more documents with the same line, add them under **More Invoices/Bills**.
 
 ## Read the report
 

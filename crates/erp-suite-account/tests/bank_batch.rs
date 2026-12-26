@@ -34,6 +34,16 @@ fn a_statement_keeps_its_transactions_in_its_account_and_continues_the_previous_
     accounting::big_stack(keep_statements_apart);
 }
 
+#[test]
+fn one_transaction_settles_several_documents_and_a_charge() {
+    accounting::big_stack(settle_several_documents);
+}
+
+#[test]
+fn a_vendor_batch_and_single_payments_meet_their_bank_transactions() {
+    accounting::big_stack(match_registered_payments);
+}
+
 /// A bank journal of `company` whose payments wait on the clearing account, if there is one.
 async fn bank(
     tx: &mut Transaction,
@@ -401,6 +411,428 @@ async fn keep_statements_apart() {
     );
     tx.rollback().await.unwrap();
     drop(policy);
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+async fn settle_several_documents() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) =
+        rupiah_books(&orm, &[(d(2024, 1, 1), "16000"), (d(2024, 1, 31), "15800")]).await;
+    let b = &r.books;
+    let (rupiah, cash) = bank(&mut tx, b.company, "IDRB", None, None).await;
+    let (dollar, dollars) = bank(&mut tx, b.company, "USDB", Some(r.usd), None).await;
+    let charges = account(&mut tx, b.company, "620000", "expense").await;
+    let withheld = account(&mut tx, b.company, "215000", "liability_current").await;
+    let other = partner(&mut tx, "Second customer").await;
+    let january = d(2024, 1, 10);
+    let day = d(2024, 2, 10);
+    let env = tx.env().with_company(b.company).unwrap();
+    let transaction = async |tx: &mut Transaction,
+                             journal: i64,
+                             amount: &str,
+                             documents: &[&Records],
+                             difference: Option<i64>| {
+        let mut vals = row(day, "Transfer", amount)
+            .set_cell("journal_id", Cell::Id(journal))
+            .set_cell("matched_move_id", Cell::Id(documents[0].ids()[0]))
+            .set_commands(
+                "more_move_ids",
+                vec![Command::set(documents[1..].iter().map(|m| rec(m.ids()[0])))],
+            );
+        if let Some(account) = difference {
+            vals.insert("difference_account_id".into(), Cell::Id(account));
+        }
+        let id = create(tx, &env, "account.bank.statement.line", vals).await;
+        env.records("account.bank.statement.line")
+            .unwrap()
+            .browse([id])
+            .unwrap()
+    };
+    let states = async |tx: &mut Transaction, documents: &[&Records]| {
+        let mut states = Vec::new();
+        for document in documents {
+            states.push(string(document, tx, "payment_state").await);
+        }
+        states
+    };
+
+    // Two customers pay three invoices through one deposit that is short by the bank charge.
+    let mut invoices = Vec::new();
+    for (customer, amount) in [
+        (b.customer, "600000"),
+        (b.customer, "400000"),
+        (other, "500000"),
+    ] {
+        invoices.push(posted_invoice(&mut tx, b, "out_invoice", customer, amount, january).await);
+    }
+    let all: Vec<&Records> = invoices.iter().collect();
+    let deposit = transaction(&mut tx, rupiah, "1490000", &all, None).await;
+    let short = try_call(&deposit, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    assert!(
+        short.message().contains("Difference Account") && short.message().contains("1500000"),
+        "{}",
+        short.message()
+    );
+    assert_eq!(states(&mut tx, &all).await, ["not_paid"; 3]);
+    write(
+        &deposit,
+        &mut tx,
+        RawVals::new().set_cell("difference_account_id", Cell::Id(charges)),
+    )
+    .await
+    .unwrap();
+    try_call(&deposit, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &all).await, ["paid"; 3]);
+    assert_eq!(account_balance(&mut tx, cash).await, num("1490000"));
+    assert_eq!(account_balance(&mut tx, charges).await, num("10000"));
+    assert_eq!(unsettled_items(&mut tx, b.receivable).await, 0);
+    let entry = deposit.related(&mut tx, "move_id").await.unwrap();
+    let paid_by: Vec<(i64, Decimal)> = tx
+        .query(
+            "SELECT partner_id::int8, credit FROM account_move_line \
+             WHERE move_id = $1 AND account_id = $2 ORDER BY credit",
+            &[&entry.ids()[0], &b.receivable],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(
+        paid_by,
+        [(other, num("500000")), (b.customer, num("1000000"))]
+    );
+    assert_eq!(
+        deposit.cell(&mut tx, "partner_id").await.unwrap(),
+        Cell::Null
+    );
+    assert!(
+        try_call(&deposit, &mut tx, "action_reconcile_line")
+            .await
+            .is_err(),
+        "a second click books nothing"
+    );
+
+    // One customer pays a part: the rest of the last invoice stays open.
+    let one = posted_invoice(&mut tx, b, "out_invoice", b.customer, "300000", january).await;
+    let two = posted_invoice(&mut tx, b, "out_invoice", b.customer, "200000", january).await;
+    let part = transaction(&mut tx, rupiah, "400000", &[&one, &two], None).await;
+    try_call(&part, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &[&one, &two]).await, ["paid", "partial"]);
+    assert_eq!(
+        decimal(&two, &mut tx, "amount_residual").await,
+        num("100000")
+    );
+    let paid = transaction(&mut tx, rupiah, "100000", &[&two, &one], None).await;
+    let settled = try_call(&paid, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    let name = string(&one, &mut tx, "name").await;
+    assert!(settled.message().contains(&name), "{}", settled.message());
+    let cleared = RawVals::new()
+        .set_cell("matched_move_id", Cell::Null)
+        .set_cell("counterpart_account_id", Cell::Id(charges));
+    write(&paid, &mut tx, cleared).await.unwrap();
+    let left_over = try_call(&paid, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    assert!(
+        left_over.message().contains("More Invoices/Bills"),
+        "{}",
+        left_over.message()
+    );
+
+    // A bill is paid less the tax that the company withholds.
+    let bill = posted_invoice(&mut tx, b, "in_invoice", b.vendor, "1000000", january).await;
+    let receipt = transaction(&mut tx, rupiah, "980000", &[&bill], Some(withheld)).await;
+    let direction = try_call(&receipt, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap_err();
+    assert!(
+        direction.message().contains("inflow vs outflow"),
+        "{}",
+        direction.message()
+    );
+    let payment = transaction(&mut tx, rupiah, "-980000", &[&bill], Some(withheld)).await;
+    try_call(&payment, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &[&bill]).await, ["paid"]);
+    assert_eq!(account_balance(&mut tx, withheld).await, num("-20000"));
+    assert_eq!(unsettled_items(&mut tx, b.payable).await, 0);
+
+    // In dollars the charge and the settled invoices use the rate of the bank transaction.
+    let mut foreign = Vec::new();
+    for amount in ["100", "50"] {
+        foreign
+            .push(posted_foreign_invoice(&mut tx, b, "out_invoice", r.usd, amount, january).await);
+    }
+    let both: Vec<&Records> = foreign.iter().collect();
+    let abroad = transaction(&mut tx, dollar, "148", &both, Some(charges)).await;
+    try_call(&abroad, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(states(&mut tx, &both).await, ["paid"; 2]);
+    assert_eq!(account_balance(&mut tx, dollars).await, num("2338400"));
+    assert_eq!(account_balance(&mut tx, charges).await, num("41600"));
+    assert_eq!(account_balance(&mut tx, r.loss).await, num("30000"));
+    let mixed = transaction(&mut tx, rupiah, "1", &[&two, &foreign[0]], Some(charges)).await;
+    assert!(
+        try_call(&mixed, &mut tx, "action_reconcile_line")
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    drop(orm);
+    db.cleanup().await.unwrap();
+}
+
+async fn match_registered_payments() {
+    use accounting::*;
+    let (db, orm) = install().await;
+    let (mut tx, r) =
+        rupiah_books(&orm, &[(d(2024, 1, 1), "16000"), (d(2024, 1, 31), "15800")]).await;
+    let b = &r.books;
+    let mut clearing = Vec::new();
+    for code in ["106000", "107000"] {
+        let id = account(&mut tx, b.company, code, "asset_current").await;
+        let settled = RawVals::new().set_cell("reconcile", Cell::Bool(true));
+        let account = tx.env().records("account.account").unwrap();
+        account
+            .browse([id])
+            .unwrap()
+            .write(&mut tx, settled)
+            .await
+            .unwrap();
+        clearing.push(id);
+    }
+    let (dollar, dollars) = bank(&mut tx, b.company, "USDB", Some(r.usd), Some(clearing[0])).await;
+    let (rupiah, cash) = bank(&mut tx, b.company, "IDRB", None, Some(clearing[1])).await;
+    let january = d(2024, 1, 10);
+    let day = d(2024, 2, 10);
+    let env = tx.env().with_company(b.company).unwrap();
+    let batch = async |tx: &mut Transaction, journal: i64, direction: &str| {
+        let vals = RawVals::new()
+            .set_cell("date", Cell::Date(january))
+            .set_cell("journal_id", Cell::Id(journal))
+            .set_cell("batch_type", text(direction));
+        env.records("account.batch.payment")
+            .unwrap()
+            .create(tx, vec![vals])
+            .await
+            .unwrap()
+    };
+    let payment = async |tx: &mut Transaction, vals: RawVals, amount: &str, outbound: bool| {
+        let (direction, kind, partner) = if outbound {
+            ("outbound", "supplier", b.vendor)
+        } else {
+            ("inbound", "customer", b.customer)
+        };
+        let vals = vals
+            .set_cell("date", Cell::Date(january))
+            .set_cell("partner_id", Cell::Id(partner))
+            .set_cell("payment_type", text(direction))
+            .set_cell("partner_type", text(kind))
+            .set_cell("amount", Cell::Decimal(num(amount)));
+        env.records("account.payment")
+            .unwrap()
+            .create(tx, vec![vals])
+            .await
+            .unwrap()
+    };
+    let transaction =
+        async |tx: &mut Transaction, journal: i64, amount: &str, field: &'static str, id: i64| {
+            let vals = row(day, "Bank", amount)
+                .set_cell("journal_id", Cell::Id(journal))
+                .set_cell(field, Cell::Id(id));
+            let id = create(tx, &env, "account.bank.statement.line", vals).await;
+            env.records("account.bank.statement.line")
+                .unwrap()
+                .browse([id])
+                .unwrap()
+        };
+    let refused = async |tx: &mut Transaction, line: &Records, part: &str| {
+        let error = try_call(line, tx, "action_reconcile_line")
+            .await
+            .unwrap_err();
+        assert!(error.message().contains(part), "{}", error.message());
+        assert_eq!(line.cell(tx, "move_id").await.unwrap(), Cell::Null);
+    };
+
+    // The bank debits a vendor batch in dollars after the rate changed.
+    let vendors = batch(&mut tx, dollar, "outbound").await;
+    for amount in ["100", "50"] {
+        let vals = RawVals::new()
+            .set_cell("journal_id", Cell::Id(dollar))
+            .set_cell("currency_id", Cell::Id(r.usd))
+            .set_cell("batch_payment_id", Cell::Id(vendors.ids()[0]));
+        payment(&mut tx, vals, amount, true).await;
+    }
+    vendors
+        .call::<_, ()>(&mut tx, "validate_batch", ())
+        .await
+        .unwrap();
+    let group = vendors.ids()[0];
+    let inward = transaction(&mut tx, dollar, "150", "matched_batch_id", group).await;
+    refused(&mut tx, &inward, "sent inbound batch").await;
+    let partial = transaction(&mut tx, dollar, "-149", "matched_batch_id", group).await;
+    refused(&mut tx, &partial, "exactly the sum").await;
+    let debit = transaction(&mut tx, dollar, "-150", "matched_batch_id", group).await;
+    try_call(&debit, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&vendors, &mut tx, "state").await, "reconciled");
+    assert_eq!(account_balance(&mut tx, dollars).await, num("-2370000"));
+    assert_eq!(account_balance(&mut tx, clearing[0]).await, Decimal::ZERO);
+    assert_eq!(unsettled_items(&mut tx, clearing[0]).await, 0);
+    assert_eq!(account_balance(&mut tx, r.gain).await, num("-30000"));
+
+    // Undoing the match and matching again books the exchange difference once.
+    let entry = debit.related(&mut tx, "move_id").await.unwrap();
+    let items = items_on(&mut tx, &[&entry], clearing[0]).await;
+    try_call(&items, &mut tx, "remove_move_reconcile")
+        .await
+        .unwrap();
+    assert_eq!(string(&vendors, &mut tx, "state").await, "sent");
+    assert_eq!(
+        debit.cell(&mut tx, "is_reconciled").await.unwrap(),
+        Cell::Bool(false)
+    );
+    assert_eq!(account_balance(&mut tx, r.gain).await, Decimal::ZERO);
+    try_call(&debit, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&vendors, &mut tx, "state").await, "reconciled");
+    assert_eq!(account_balance(&mut tx, r.gain).await, num("-30000"));
+    assert_eq!(
+        debit.related(&mut tx, "move_id").await.unwrap().ids(),
+        entry.ids()
+    );
+
+    // One confirmed payment meets its own bank transaction, in either direction.
+    for (amount, bank_amount, outbound) in
+        [("750000", "750000", false), ("120000", "-120000", true)]
+    {
+        let vals = RawVals::new().set_cell("journal_id", Cell::Id(rupiah));
+        let single = payment(&mut tx, vals, amount, outbound).await;
+        let id = single.ids()[0];
+        let early = transaction(&mut tx, rupiah, bank_amount, "matched_payment_id", id).await;
+        refused(&mut tx, &early, "confirmed payment").await;
+        try_call(&single, &mut tx, "action_post").await.unwrap();
+        let wrong = transaction(&mut tx, rupiah, "1", "matched_payment_id", id).await;
+        refused(&mut tx, &wrong, "exactly the amount").await;
+        try_call(&early, &mut tx, "action_reconcile_line")
+            .await
+            .unwrap();
+        assert_eq!(
+            single.cell(&mut tx, "is_matched").await.unwrap(),
+            Cell::Bool(true)
+        );
+        assert_eq!(unsettled_items(&mut tx, clearing[1]).await, 0);
+        let twice = transaction(&mut tx, rupiah, bank_amount, "matched_payment_id", id).await;
+        refused(&mut tx, &twice, "still open").await;
+
+        let entry = early.related(&mut tx, "move_id").await.unwrap();
+        let items = items_on(&mut tx, &[&entry], clearing[1]).await;
+        try_call(&items, &mut tx, "remove_move_reconcile")
+            .await
+            .unwrap();
+        assert_eq!(
+            early.cell(&mut tx, "is_reconciled").await.unwrap(),
+            Cell::Bool(false)
+        );
+        let direction = if outbound { "outbound" } else { "inbound" };
+        let late = batch(&mut tx, rupiah, direction).await;
+        let join = RawVals::new().set_cell("batch_payment_id", Cell::Id(late.ids()[0]));
+        let error = write(&single, &mut tx, join).await.unwrap_err();
+        assert!(
+            error.message().contains("own bank transaction"),
+            "{}",
+            error.message()
+        );
+        try_call(&early, &mut tx, "action_reconcile_line")
+            .await
+            .unwrap();
+        assert_eq!(unsettled_items(&mut tx, clearing[1]).await, 0);
+    }
+    assert_eq!(account_balance(&mut tx, cash).await, num("630000"));
+
+    // Payments registered on their invoices are Reconciled and still go to the bank in a batch.
+    let deposit = batch(&mut tx, rupiah, "inbound").await;
+    let mut registered = Vec::new();
+    for amount in ["300000", "200000"] {
+        let invoice = posted_invoice(&mut tx, b, "out_invoice", b.customer, amount, january).await;
+        let wizard = env
+            .records("account.payment.register")
+            .unwrap()
+            .create(
+                &mut tx,
+                vec![
+                    RawVals::new()
+                        .set_commands("invoice_ids", vec![Command::set([rec(invoice.ids()[0])])])
+                        .set_cell("journal_id", Cell::Id(rupiah))
+                        .set_cell("payment_date", Cell::Date(january)),
+                ],
+            )
+            .await
+            .unwrap();
+        wizard
+            .call::<_, Value>(&mut tx, "action_create_payments", ())
+            .await
+            .unwrap();
+        assert_eq!(string(&invoice, &mut tx, "payment_state").await, "paid");
+        let id: i64 = tx
+            .query("SELECT max(id)::int8 FROM account_payment", &[])
+            .await
+            .unwrap()[0]
+            .get(0);
+        let paid = env
+            .records("account.payment")
+            .unwrap()
+            .browse([id])
+            .unwrap();
+        assert_eq!(string(&paid, &mut tx, "state").await, "reconciled");
+        let join = RawVals::new().set_cell("batch_payment_id", Cell::Id(deposit.ids()[0]));
+        write(&paid, &mut tx, join).await.unwrap();
+        registered.push(paid);
+    }
+    deposit
+        .call::<_, ()>(&mut tx, "validate_batch", ())
+        .await
+        .unwrap();
+    let member = registered[0].ids()[0];
+    let alone = transaction(&mut tx, rupiah, "300000", "matched_payment_id", member).await;
+    refused(&mut tx, &alone, "Match the batch instead").await;
+    let slip = transaction(
+        &mut tx,
+        rupiah,
+        "500000",
+        "matched_batch_id",
+        deposit.ids()[0],
+    )
+    .await;
+    try_call(&slip, &mut tx, "action_reconcile_line")
+        .await
+        .unwrap();
+    assert_eq!(string(&deposit, &mut tx, "state").await, "reconciled");
+    assert_eq!(unsettled_items(&mut tx, clearing[1]).await, 0);
+    assert_eq!(account_balance(&mut tx, cash).await, num("1130000"));
+    let leave = RawVals::new().set_cell("batch_payment_id", Cell::Null);
+    let error = write(&registered[1], &mut tx, leave).await.unwrap_err();
+    assert!(
+        error.message().contains("matched with the bank already"),
+        "{}",
+        error.message()
+    );
+    tx.rollback().await.unwrap();
     drop(orm);
     db.cleanup().await.unwrap();
 }

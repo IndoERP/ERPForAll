@@ -145,6 +145,7 @@ async fn adopt_selected(
                      AND (e.sr IS NULL OR (l.history_adoption->>'suspense_item')::int8=si.res_id)) IS TRUE AS replay, \
                     (l.move_id IS NULL AND NOT COALESCE(l.is_reconciled,false) AND l.history_adoption IS NULL \
                      AND COALESCE(s.state,'open')='open' AND l.matched_move_id IS NULL AND l.counterpart_account_id IS NULL \
+                     AND l.matched_batch_id IS NULL AND l.matched_payment_id IS NULL \
                      AND m.state='posted' AND m.move_type='entry' AND m.origin_payment_id IS NULL \
                      AND m.company_id=l.company_id AND m.journal_id=l.journal_id AND m.date=l.date \
                      AND m.currency_id=l.currency_id AND (

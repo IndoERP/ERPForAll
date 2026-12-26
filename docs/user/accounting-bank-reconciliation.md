@@ -52,7 +52,11 @@ To import rows, paste them under **CSV Import** and click **Import CSV Lines**. 
 1. Open **Accounting → More → Accounting → Bank Reconciliation** to view the **To Reconcile** queue of unmatched statement lines.
 2. Select an unreconciled line to inspect its date, label, partner, and amount.
 3. Choose how to reconcile the movement:
-   * **Match Open Invoice / Vendor Bill**: Select an unpaid invoice or vendor bill that still has open receivable/payable items to settle it directly.
+   * **Match Invoice/Bill**: Select an unpaid invoice or vendor bill that still has open receivable/payable items to settle it directly.
+   * **More Invoices/Bills**: Add the other documents that the same transaction pays. Documents of one partner can be paid in part: the rest of the last document stays open.
+   * **Difference Account**: Choose the account that takes what the documents and the transaction differ by, such as *Bank Charges* or a tax that the customer withheld. Every document is then settled in full. Documents of several partners are always settled in full, so they need this account when the amounts differ. All documents must use the currency of the bank journal.
+   * **Match Payment**: Select a confirmed payment that this transaction carries out. The field offers payments of the same journal with the same amount and direction that are not matched yet.
+   * **Match Payment Batch**: Select a sent batch of customer payments for a deposit, or of vendor payments for a withdrawal. The transaction must be exactly the sum of its payments.
    * **Match Counterpart Account**: For bank fees, interest, internal transfers, or expenses without a vendor bill, choose the appropriate **Counterpart Account** (such as *Bank Charges* or an inter-bank suspense/liquidity account).
 4. Click **Reconcile** (or **Reconcile All** on the statement header once every line has a valid target).
 5. ERPForAll posts the balanced bank journal entry (for example, `BNK1/2026/00012`), marks the line **RECONCILED**, and updates the statement status automatically.
@@ -70,8 +74,8 @@ After completing reconciliation:
 <a id="troubleshooting"></a>
 ## Troubleshooting Bank Reconciliation
 
-* **"No open receivable/payable items left to reconcile"**: This occurs if a statement line points to an invoice or bill that was already paid and reconciled in full via **Register Payment**. Either clear **Match Invoice/Bill** and point the line to the outstanding payments/receipts clearing account (or counterpart liquidity account), or match only invoices with a positive open balance.
+* **"... has no open receivable or payable amount left"**: The invoice or bill was already paid, usually with **Register Payment**. Clear **Match Invoice/Bill** and select that payment in **Match Payment**, or its batch in **Match Payment Batch**.
 * **Ending Balance Mismatch**: Check whether any bank line has an inverted sign (withdrawals must be negative, deposits positive) or whether **Starting Balance** differs from the previous statement's closing balance.
 * **A cash count shows a difference**: Add a line with the difference to the cash statement, negative for missing cash, and choose the account for cash differences as its **Counterpart Account**.
 * **Entries on the wrong bank account**: Before version 1.51 of Accounting, a line typed on the statement of a second bank could be booked on the first bank. The update moves such lines to the bank of their statement if they are not reconciled. Booked entries are not changed. To find them, open **Bank Reconciliation**, remove the **To Reconcile** filter, group by **Statement** and then by **Journal**. Correct an entry with a journal entry between the two bank accounts.
-* **Foreign Currency Bank Lines**: When a bank movement settles a foreign-currency invoice at another exchange rate, ERPForAll posts the realized gain or loss. The same happens when the bank books a batch deposit at another rate than its payments. For this the company needs an **Exchange difference journal**, an **Exchange gain account** and an **Exchange loss account** under **Settings → Accounting → Company accounting**. If one is missing, the match is refused with a message that names it.
+* **Foreign Currency Bank Lines**: When a bank movement settles a foreign-currency invoice at another exchange rate, ERPForAll posts the realized gain or loss. The same happens when the bank books a payment or a batch at another rate than the payments. For this the company needs an **Exchange difference journal**, an **Exchange gain account** and an **Exchange loss account** under **Settings → Accounting → Company accounting**. If one is missing, the match is refused with a message that names it.

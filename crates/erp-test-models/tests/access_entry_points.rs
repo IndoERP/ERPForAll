@@ -2830,7 +2830,7 @@ const SUDO_SITES: &[(&str, usize, &str)] = &[
     (
         "account/bank/batch.rs::settle",
         1,
-        "Private step of `action_reconcile_line`, after the reconciler-group check, write access and locks on the statement line, the sent inbound batch and its payments; inserts only the deposit match rows of that line. The payment, clearing-item and deposit-item ids come from the batch's own clearing query and the bank entry just posted, none from the client.",
+        "Private step of `action_reconcile_line`, after the reconciler-group check, write access and locks on the statement line, the sent batch and its payments or the single payment; inserts only the payment match rows of that line. The payment, clearing-item and bank-item ids come from the clearing query of those payments and the bank entry just posted, none from the client.",
     ),
     (
         "base/feature_gate.rs::disabled_features",

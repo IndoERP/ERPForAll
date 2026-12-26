@@ -609,7 +609,7 @@ fn final_state_forms_show_read_only_exactly_what_the_server_refuses() {
 }
 
 #[test]
-fn bank_reconciliation_offers_sent_inbound_batches_from_the_transaction_journal() {
+fn bank_reconciliation_offers_payments_and_batches_of_the_transaction_journal_and_direction() {
     use erp_fields::{Value, ValueMap};
     use erp_sdk::expr::{EvalContext, eval_ast, wire::ValidatedAst};
 
@@ -632,26 +632,48 @@ fn bank_reconciliation_offers_sent_inbound_batches_from_the_transaction_journal(
         else {
             panic!("Expected a compiled bank form");
         };
-        let batch = payload["views"][0]["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|node| {
-                node["field"]["model"] == model && node["field"]["name"] == "matched_batch_id"
-            })
-            .expect("A deposit must offer the payment batch selector");
-        let bytes = serde_json::to_vec(&batch["options"]["domain"]).unwrap();
-        let domain = ValidatedAst::from_json(&bytes).unwrap();
         let journal = ExprValue::Int(91);
-        let context = EvalContext::standard().with_var("journal_id", journal.clone());
-        assert_eq!(
-            eval_ast(domain.as_expr(), &context).unwrap(),
-            ExprValue::list(vec![
-                ExprValue::tuple(vec!["state".into(), "=".into(), "sent".into()]),
-                ExprValue::tuple(vec!["batch_type".into(), "=".into(), "inbound".into()]),
-                ExprValue::tuple(vec!["journal_id".into(), "=".into(), journal]),
-            ])
-        );
+        let domain_of = |field: &str, amount: i64| {
+            let node = payload["views"][0]["nodes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|node| node["field"]["model"] == model && node["field"]["name"] == field)
+                .unwrap_or_else(|| panic!("A bank transaction must offer {field}"));
+            let bytes = serde_json::to_vec(&node["options"]["domain"]).unwrap();
+            let context = EvalContext::standard()
+                .with_var("journal_id", journal.clone())
+                .with_var("amount", ExprValue::Int(amount));
+            eval_ast(ValidatedAst::from_json(&bytes).unwrap().as_expr(), &context).unwrap()
+        };
+        let term = |field: &str, operator: &str, value: ExprValue| {
+            ExprValue::tuple(vec![field.into(), operator.into(), value])
+        };
+        for (amount, direction) in [(250, "inbound"), (-250, "outbound")] {
+            assert_eq!(
+                domain_of("matched_batch_id", amount),
+                ExprValue::list(vec![
+                    term("state", "=", "sent".into()),
+                    term("batch_type", "=", direction.into()),
+                    term("journal_id", "=", journal.clone()),
+                ])
+            );
+            assert_eq!(
+                domain_of("matched_payment_id", amount),
+                ExprValue::list(vec![
+                    term(
+                        "state",
+                        "in",
+                        ExprValue::list(vec!["paid".into(), "reconciled".into()])
+                    ),
+                    term("is_matched", "=", ExprValue::Bool(false)),
+                    term("batch_payment_id", "=", ExprValue::Bool(false)),
+                    term("payment_type", "=", direction.into()),
+                    term("journal_id", "=", journal.clone()),
+                    term("amount", "=", ExprValue::Int(250)),
+                ])
+            );
+        }
     });
 }
 
