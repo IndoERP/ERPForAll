@@ -208,7 +208,7 @@
       <pivot string="Deferral Analysis">
         <field name="entry_kind" type="row"/>
         <field name="date" type="col" interval="month"/>
-        <field name="amount" type="measure"/>
+        <field name="net_amount" type="measure"/>
       </pivot>
     </field>
   </record>
@@ -218,7 +218,7 @@
     <field name="arch" type="xml">
       <graph string="Deferral Analysis" type="bar">
         <field name="date" interval="month"/>
-        <field name="amount" type="measure"/>
+        <field name="net_amount" type="measure"/>
       </graph>
     </field>
   </record>
@@ -231,7 +231,7 @@
         <field name="entry_id"/>
         <field name="entry_kind"/>
         <field name="date"/>
-        <field name="amount"/>
+        <field name="net_amount"/>
         <field name="state" widget="badge" options="{'tone_info': ['planned'], 'tone_success': ['posted']}"/>
         <field name="move_id"/>
         <field name="currency_id" invisible="1"/>
