@@ -97,7 +97,7 @@ pub(super) async fn approve(records: &Records, tx: &mut Transaction) -> Result<(
     let product: i64 = scope.try_get(1).map_err(db)?;
     let prepared: Date = scope.try_get(2).map_err(db)?;
     let date = match scope.try_get::<_, &str>(4).map_err(db)? {
-        "landed_cost" | "downstream_cost" => {
+        "landed_cost" | "downstream_cost" | "conversion_cost" | "production_settlement" => {
             let receipt = scope.try_get(5).map_err(db)?;
             correction_date(tx, company, receipt, prepared).await?
         }
