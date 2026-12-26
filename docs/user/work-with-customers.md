@@ -73,6 +73,13 @@ The **Sales** application manages the complete **Order-to-Cash** cycle: building
 <a id="invoicing-and-credit-notes"></a>
 ## Invoicing (Regular vs. Down Payments) and Credit Notes
 
+To invoice several orders together, select the confirmed orders in the list and choose **Actions → Create Combined Invoice**.
+They must share the company, customer, invoice address, currency, payment terms and salesperson.
+Each order must have billable items. Handle credit notes and orders with outstanding down payments separately.
+The draft has a section per order. If one order is incompatible, the whole selection remains unchanged.
+
+For a single sales order, follow these steps.
+
 1. Open the confirmed Sales Order and click **Create Invoice** (requires Accounting access).
 2. In the **Create Invoice** wizard, select your billing option (clicking either the radio circle or its label):
    * **Regular Invoice**: Invoices all unbilled ordered or delivered quantities (according to each product's Invoicing Policy).

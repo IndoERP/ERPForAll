@@ -13,6 +13,8 @@ use erp_sdk::{Command, Context, Operation, ValueMap};
 use crate::SaleOrder;
 use crate::invoice_lineage::readable_fields;
 
+mod combined;
+
 const LIMIT_KEY: &str = "sale.max_invoice_source_rows";
 
 fn parameters() -> Result<Vec<ParameterDecl>> {
@@ -122,21 +124,7 @@ pub(super) async fn create_draft(
     let (move_type, items) = invoice_items(tx, &env, order_id, limit).await?;
     let is_refund = move_type == "out_refund";
     let name = order.cell(tx, "name").await?;
-    let mut vals = RawVals::new()
-        .set_cell("move_type", Cell::Str(move_type.into()))
-        .set_cell("company_id", Cell::Id(company_id))
-        .set_cell("ref", name.clone())
-        .set_cell("invoice_origin", name)
-        .set_cell("partner_id", order.cell(tx, "partner_invoice_id").await?)
-        .set_cell("currency_id", order.cell(tx, "currency_id").await?)
-        .set_commands("invoice_line_ids", items);
-    if let term @ Cell::Id(_) = order.cell(tx, "payment_term_id").await? {
-        vals.insert("invoice_payment_term_id".into(), term);
-    }
-    // without an order salesperson the invoice takes Accounting's default
-    if let salesperson @ Cell::Id(_) = order.cell(tx, "user_id").await? {
-        vals.insert("invoice_user_id".into(), salesperson);
-    }
+    let vals=invoice_values(tx,order,move_type,company_id,name,items).await?;
     let invoice = invoices.create(tx, vec![vals]).await?;
     invoice.check_access(tx, Operation::Read).await?;
     if !is_refund {
@@ -173,6 +161,25 @@ pub(super) async fn create_draft(
         ])
         .into(),
     ))
+}
+
+async fn invoice_values(tx: &mut Transaction, order:&Records, move_type:&str, company_id:i64, name:Cell,items:Vec<Command>)->Result<RawVals> {
+    let mut vals = RawVals::new()
+        .set_cell("move_type", Cell::Str(move_type.into()))
+        .set_cell("company_id", Cell::Id(company_id))
+        .set_cell("ref", name.clone())
+        .set_cell("invoice_origin", name)
+        .set_cell("partner_id", order.cell(tx, "partner_invoice_id").await?)
+        .set_cell("currency_id", order.cell(tx, "currency_id").await?)
+        .set_commands("invoice_line_ids", items);
+    if let term @ Cell::Id(_) = order.cell(tx, "payment_term_id").await? {
+        vals.insert("invoice_payment_term_id".into(), term);
+    }
+    // without an order salesperson the invoice takes Accounting's default
+    if let salesperson @ Cell::Id(_) = order.cell(tx, "user_id").await? {
+        vals.insert("invoice_user_id".into(), salesperson);
+    }
+    Ok(vals)
 }
 
 async fn invoice_items(

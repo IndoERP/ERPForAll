@@ -248,3 +248,53 @@ fn a_receivables_clerk_can_invoice_a_confirmed_sale_without_editing_its_terms() 
         f.db.cleanup().await.unwrap();
     });
 }
+
+#[test]
+fn a_combined_invoice_uses_each_selected_source_once_or_none_at_all() {
+    use erp_addon_base::{ir_actions::ActionId,server_action::{RunRequest,run_server_action}};
+    use erp_fields::RealId;
+    run(async {
+        let f=setup().await;
+        let mut seed=f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let first=confirmed_sale(&mut seed,f.company,f.customer,f.seller,f.desk).await.int().unwrap();
+        let second=confirmed_sale(&mut seed,f.company,f.customer,f.seller,f.desk).await.int().unwrap();
+        let other=confirmed_sale(&mut seed,f.company,f.vendor,f.seller,f.desk).await.int().unwrap();
+        let advanced=confirmed_sale(&mut seed,f.company,f.customer,f.seller,f.desk).await;
+        let wizard=advances::request(&mut seed,f.company,&advanced,true,"percentage",30).await;
+        let _:Value=wizard.call(&mut seed,"action_create_invoices",()).await.unwrap();
+        let action=xmlid(&mut seed,"sale","action_invoice_selected_orders").await;
+        seed.commit().await.unwrap();
+        drop(seed);
+        let orm=policy_orm(&f.db,&f.installed).await;
+        let mut tx=orm.begin(UserId::new(f.clerk).unwrap()).await.unwrap();
+        let env=env_of(&tx,f.company);
+        let orders=env.records("sale.order").unwrap();
+        let run=async |tx:&mut Transaction,ids:[i64;2]| {
+            orders.browse(ids).unwrap().call::<_,Value>(tx,"action_create_combined_invoice",()).await
+        };
+        for refused in [first,other,advanced.int().unwrap()] {
+            assert!(run(&mut tx,[first,refused]).await.is_err());
+        }
+        let ids=[second,first].map(|id| RealId::new(id).unwrap());
+        let request=RunRequest::new(ActionId::new(action).unwrap(),"sale.order",&ids);
+        let result=run_server_action(&mut tx,&env,&request).await.unwrap().unwrap().into_value();
+        let invoice=env.records("account.move").unwrap().browse([result["res_id"].as_i64().unwrap()]).unwrap();
+        assert_eq!(invoice.cell(&mut tx,"amount_total").await.unwrap(),Cell::Decimal(400.into()));
+        assert_eq!(invoice.cell(&mut tx,"sale_order_count").await.unwrap(),Cell::Int(2));
+        invoice.call::<_,()>(&mut tx,"action_post",()).await.unwrap();
+        assert!(run(&mut tx,[first,second]).await.is_err());
+        for id in [first,second]{
+            let order=orders.browse([id]).unwrap();
+            assert_eq!(order.cell(&mut tx,"invoice_status").await.unwrap(),text("invoiced"));
+        }
+        let rows=tx.query(
+            "SELECT s.order_id,COUNT(*) FROM sale_order_line s JOIN sale_invoice_item k ON k.sale_line_id=s.id
+               JOIN account_move_line l ON l.id=k.invoice_item_id WHERE l.move_id=$1 GROUP BY s.order_id ORDER BY s.order_id",
+            &[&invoice.int().unwrap()]
+        ).await.unwrap();
+        assert_eq!(rows.iter().map(|r|(r.get::<_,i64>(0),r.get::<_,i64>(1))).collect::<Vec<_>>(),[(first,1),(second,1)]);
+        tx.rollback().await.unwrap();
+        drop(tx);
+        f.db.cleanup().await.unwrap();
+    });
+}

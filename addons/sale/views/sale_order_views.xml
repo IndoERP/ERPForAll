@@ -421,6 +421,15 @@ The total with taxes and
   <menuitem id="menu_account_orders_billing" name="Sales Orders" parent="account.menu_finance_receivables"
             action="action_orders_billing" groups="account.group_account_user" sequence="12"/>
 
+  <record id="action_invoice_selected_orders" model="ir.actions.server">
+    <field name="name">Create Combined Invoice</field>
+    <field name="model_id" ref="model_sale_order"/>
+    <field name="binding_model_id" ref="model_sale_order"/>
+    <field name="binding_view_types">list</field>
+    <field name="group_ids" eval="[Command.link(ref('account.group_account_user'))]"/>
+    <field name="state">sale_invoice_selected</field>
+  </record>
+
   <record id="action_customers" model="ir.actions.act_window">
     <field name="name">Customers</field>
     <field name="res_model">res.partner</field>
