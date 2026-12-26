@@ -749,7 +749,7 @@ fn approving_a_budget_counts_the_orders_and_requests_that_came_first() {
             None,
         )
         .await;
-        call(&mut tx, &wanted, "action_approve").await.unwrap();
+        approve(&mut tx, &wanted).await.unwrap();
         bill(&mut tx, &first, 2, 100).await;
         tx.commit().await.unwrap();
         drop(tx);
