@@ -753,6 +753,33 @@ async fn tax_rates_expire(tx: &mut Transaction, _from: &SemverVersion) -> Result
         .await
 }
 
+/// Before 1.39 a new name of a company did not reach its contact, so documents printed the shipped
+/// name of the first company as its address. Other contacts with a name of their own may have it on
+/// purpose. At the end, because other addons add columns to a contact.
+#[erp_sdk::migration(addon = "base", version = "1.39", stage = end)]
+async fn name_the_first_company_contact(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    let rows = tx
+        .query(
+            "SELECT p.id, c.name FROM ir_model_data d \
+             JOIN res_partner p ON p.id = d.res_id AND p.name = 'My Company' \
+             JOIN res_company c ON c.partner_id = p.id AND c.name <> p.name \
+             WHERE d.module = 'base' AND d.name = 'main_partner' AND d.model = 'res.partner' \
+             ORDER BY c.id LIMIT 1",
+            &[],
+        )
+        .await?;
+    let Some(row) = rows.first() else {
+        return Ok(());
+    };
+    let decode = |error| Error::db(format!("name of the first company: {error}"));
+    let contact: i64 = row.try_get(0).map_err(decode)?;
+    let name: String = row.try_get(1).map_err(decode)?;
+    let contact = tx.env().records("res.partner")?.browse([contact])?;
+    contact
+        .write(tx, RawVals::new().set_cell("name", Cell::Str(name.into())))
+        .await
+}
+
 /// Users made before 1.39 have no contact, and without one they cannot write a message. At the end,
 /// because creating a contact needs the columns that the other addons add to it.
 #[erp_sdk::migration(addon = "base", version = "1.39", stage = end)]
