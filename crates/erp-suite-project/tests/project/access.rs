@@ -766,6 +766,69 @@ fn the_tasks_of_an_archived_project_keep_their_stage() {
         tx.rollback().await.unwrap();
         drop(tx);
 
+        // The general screens leave the task out. An assignee keeps the tasks of an active project
+        // that is not open to them.
+        let mut setup = installed.begin(SUPERUSER_ID).await.unwrap();
+        records(&setup, "project.project", seed.shared_project)
+            .write(
+                &mut setup,
+                RawVals::new().set_cell("privacy_visibility", Cell::Str("followers".into())),
+            )
+            .await
+            .unwrap();
+        records(&setup, "project.task", seed.shared_task)
+            .write(
+                &mut setup,
+                RawVals::new().set_commands("user_ids", [Command::link(real(seed.project_user))]),
+            )
+            .await
+            .unwrap();
+        let loose = create(&mut setup, "project.task", named("Task without a project")).await;
+        setup.commit().await.unwrap();
+        drop(setup);
+        let mut tx = begin(&orm, seed.project_user).await;
+        for action in [
+            "project_overview_action",
+            "project_task_action",
+            "project_task_action_my",
+            "project_task_planning_action",
+        ] {
+            let domain: String = client
+                .query_one(
+                    "SELECT a.domain FROM ir_act_window a JOIN ir_model_data d \
+                     ON d.res_id = a.id AND d.model = 'ir.actions.act_window' \
+                     WHERE d.module = 'project' AND d.name = $1",
+                    &[&action],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            let domain = domain
+                .replace('(', "[")
+                .replace(')', "]")
+                .replace('\'', "\"")
+                .replace("False", "false");
+            let domain = Domain::from_json(&serde_json::from_str(&domain).unwrap()).unwrap();
+            let among = Domain::condition(
+                "id",
+                Operator::In,
+                vec![seed.own_task, seed.shared_task, loose],
+            )
+            .unwrap();
+            let mut shown = tx
+                .env()
+                .records("project.task")
+                .unwrap()
+                .search(&mut tx, &(domain & among))
+                .await
+                .unwrap()
+                .ids();
+            shown.sort_unstable();
+            assert_eq!(shown, [seed.shared_task, loose], "{action}");
+        }
+        tx.rollback().await.unwrap();
+        drop(tx);
+
         drop(orm);
         drop(installed);
         drop(client);

@@ -33,6 +33,8 @@ Clicking **Project** in the app switcher opens **Project Overview** (`Project â†
 2. Click any KPI card to filter the grouped task table immediately; click it again to clear the filter.
 3. Expand any project group (for example, *Website Redesign* or *Warehouse Move*) to inspect task **Priority**, **Title**, **Project**, **Assignees**, **Customer**, **Deadline**, **Tags**, **Stage**, and **Status**, or click **+ New** to create a task directly.
 
+Tasks of an archived project leave the Overview, **Tasks**, **My Tasks** and **Planning**. The **Tasks** button of the archived project still opens them.
+
 ![Project Overview combines open, overdue, unassigned, and priority KPI cards with a task table grouped by project.](../assets/user-manual/project/project-overview.webp)
 
 <a id="projects-and-stages"></a>
