@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use erp_addon_purchase::line::PurchaseOrderLine;
 use erp_addon_stock::stock_move_line::StockMoveLine;
-use erp_addon_stock::trade_steps::{self, OpenDemand, REPLACED};
+use erp_addon_stock::trade_steps::{self, OpenDemand};
 use erp_addon_uom::stock::product_quantity_sql;
 use erp_sdk::migrations::SemverVersion;
 use erp_sdk::prelude::*;
@@ -40,7 +40,8 @@ fn converted_sql() -> Result<String> {
 }
 
 // A direct receipt's origin is fixed by the private server-owned link tables. A similarly named
-// transfer, another line for the same SKU, or a later unlinked exchange is a different document.
+// transfer or another line for the same SKU is a different document. Goods that replace returned
+// ones are linked to the first move like a backorder and count again.
 // m.quantity is already the actual sum of its stock lines expressed in its own captured unit.
 // The same-unit path preserves that historical measure across changes to the unit catalogue.
 // Keep receipts and returns in separate rows so multiple returns count the receipt only once.
@@ -122,8 +123,8 @@ pub(crate) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
 }
 
 /// Per purchase line `l`: the first move of its receipts (`root`) with its product, and what is
-/// received, less returned, or still on an open receipt, or replaces returned goods. An open receipt
-/// keeps the unit of the line. A line without a receipt has no root and zero.
+/// received, less returned, or still on an open receipt or replacement. A replacement keeps the unit
+/// of the goods that went back. A line without a receipt has no root and zero.
 pub(crate) fn cover_sql() -> Result<String> {
     let converted = converted_sql()?;
     Ok(format!(
@@ -131,24 +132,16 @@ pub(crate) fn cover_sql() -> Result<String> {
         SELECT MIN(ml.move_id) AS root,
                (ARRAY_AGG(root.product_id ORDER BY ml.move_id))[1] AS product_id,
                CASE WHEN MIN(ml.move_id) IS NULL THEN 0 ELSE COALESCE(l.qty_received,0) + COALESCE(SUM((
-                   SELECT SUM(m.product_uom_qty) FROM stock_move m
-                   JOIN stock_location src ON src.id=m.location_id AND src.usage='supplier'
-                   JOIN stock_location dst ON dst.id=m.location_dest_id AND dst.usage='internal'
-                   WHERE (m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id) AND m.company_id=ml.company_id
-                     AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE AND m.origin_returned_move_id IS NULL
-               )),0) + COALESCE(SUM((
-                   SELECT SUM(CASE WHEN replaced.same_unit THEN replaced.actual ELSE {converted} END) FROM (
-                       SELECT {REPLACED} AS actual, m.uom_factor AS source_factor, unit.factor AS target_factor,
+                   SELECT SUM(CASE WHEN expected.same_unit THEN expected.actual ELSE {converted} END) FROM (
+                       SELECT m.product_uom_qty AS actual, m.uom_factor AS source_factor, unit.factor AS target_factor,
                               m.product_unit_digits AS digits, l.uom_id IS NULL OR l.uom_id=m.uom_id AS same_unit
-                       FROM stock_move r
-                       JOIN stock_move m ON m.origin_returned_move_id=r.id AND m.company_id=r.company_id AND m.product_id=r.product_id
-                       JOIN stock_picking p ON p.id=m.picking_id AND p.return_id=r.picking_id
-                       JOIN stock_location src ON src.id=m.location_id AND src.usage='internal'
-                       JOIN stock_location dst ON dst.id=m.location_dest_id AND dst.usage='supplier'
+                       FROM stock_move m
+                       JOIN stock_location src ON src.id=m.location_id AND src.usage='supplier'
+                       JOIN stock_location dst ON dst.id=m.location_dest_id AND dst.usage='internal'
                        LEFT JOIN uom_uom unit ON unit.id=l.uom_id
-                       WHERE (r.id=ml.move_id OR r.backorder_root_move_id=ml.move_id) AND r.company_id=ml.company_id
-                         AND r.product_id=l.product_id AND m.state='done' AND m.is_scrap IS NOT TRUE
-                   ) replaced
+                       WHERE (m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id) AND m.company_id=ml.company_id
+                         AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
+                   ) expected
                )),0) END AS quantity
         FROM purchase_stock_receipt_move_link ml JOIN stock_move root ON root.id=ml.move_id
         WHERE ml.purchase_line_id=l.id AND ml.company_id=l.company_id
@@ -304,17 +297,18 @@ async fn check_open_receipts(tx: &mut Transaction, lines: &Records) -> Result<()
     Ok(())
 }
 
-/// The open receipt moves of the lines `$1`: never a return, a scrap or a completed ancestor.
+/// The open receipt moves of the lines `$1`: never a return, what replaces one, a scrap or a
+/// completed ancestor.
 const OPEN_RECEIPTS: &str = "SELECT l.company_id, l.id, m.id, m.product_uom_qty
      FROM purchase_order_line l
      JOIN purchase_order o ON o.id=l.order_id AND o.company_id=l.company_id
      JOIN purchase_stock_receipt_move_link ml ON ml.purchase_line_id=l.id AND ml.company_id=l.company_id
      JOIN stock_move m ON (m.id=ml.move_id OR m.backorder_root_move_id=ml.move_id) AND m.company_id=ml.company_id
+     JOIN stock_picking p ON p.id=m.picking_id AND p.return_id IS NULL
      JOIN stock_location src ON src.id=m.location_id
      JOIN stock_location dst ON dst.id=m.location_dest_id
      WHERE l.id=ANY($1) AND o.state='purchase' AND NOT o.locked
        AND m.state NOT IN ('done','cancel') AND m.is_scrap IS NOT TRUE
-       AND m.origin_returned_move_id IS NULL
        AND src.usage='supplier' AND dst.usage='internal'";
 
 /// Move the open receipts of `lines` and the warehouse steps behind them to the new expected
@@ -642,7 +636,7 @@ impl CompletedReceiptLine {
              JOIN stock_move m ON m.id=s.move_id AND m.company_id=s.company_id
              LEFT JOIN stock_move returned ON returned.id=m.origin_returned_move_id AND returned.company_id=m.company_id
              JOIN purchase_stock_receipt_move_link ml ON ml.company_id=s.company_id
-                 AND ml.move_id=COALESCE(returned.backorder_root_move_id,returned.id,m.backorder_root_move_id,m.id)
+                 AND ml.move_id=COALESCE(m.backorder_root_move_id,returned.backorder_root_move_id,returned.id,m.id)
              WHERE s.id=ANY($1) AND s.membership='done' ORDER BY ml.purchase_line_id",
             &[&records.ids()],
         ).await?;
@@ -661,6 +655,16 @@ impl CompletedReceiptLine {
 
 #[erp_sdk::migration(addon="purchase_stock",version="1.2",stage=post)]
 async fn backfill_received(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    refresh_all(tx).await
+}
+
+/// Goods that a vendor sent again after a return count as received since 1.8.
+#[erp_sdk::migration(addon="purchase_stock",version="1.8",stage=post)]
+async fn count_replacements(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    refresh_all(tx).await
+}
+
+async fn refresh_all(tx: &mut Transaction) -> Result<()> {
     tx.flush().await?;
     let changed = tx
         .query(

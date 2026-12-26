@@ -50,9 +50,10 @@ const FOLLOWERS: &str = "SELECT m.id, m.company_id, m.state <> 'draft', \
        AND m.is_scrap IS NOT TRUE \
      ORDER BY m.id";
 
-/// Moves of `$1` whose route is fixed: a stage of a staged order, or the rest of earlier work.
-const FIXED_ROUTE: &str = "SELECT 1 FROM stock_move m WHERE m.id = ANY($1) \
-     AND (m.backorder_root_move_id IS NOT NULL OR EXISTS ( \
+/// Moves of `$1` whose route is fixed: a stage of a staged order, or the rest of earlier work. The
+/// goods that replace a return may leave from or arrive at another place.
+const FIXED_ROUTE: &str = "SELECT 1 FROM stock_move m JOIN stock_picking p ON p.id = m.picking_id \
+     WHERE m.id = ANY($1) AND ((m.backorder_root_move_id IS NOT NULL AND p.return_id IS NULL) OR EXISTS ( \
        SELECT 1 FROM stock_warehouse_transfer_stage s WHERE s.picking_id = m.picking_id)) LIMIT 1";
 
 /// Where an open transfer brings the goods of the moves `$1`, when their new source `$2` does not

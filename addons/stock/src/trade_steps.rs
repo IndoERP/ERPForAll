@@ -459,26 +459,6 @@ async fn write_demand(
     Ok(())
 }
 
-/// The quantity of the finished return move `m` that was replaced or is on an open replacement, for a
-/// query with the locations of `m` as `src` and `dst`. The transfers that follow the return count
-/// as they moved the goods: a replacement that came back too no longer replaces them. An exchange
-/// names its return but not the move it replaces, so moves of one product are filled in their order.
-pub const REPLACED: &str = "(WITH RECURSIVE later(id) AS (
-        SELECT f.id FROM stock_picking f WHERE f.return_id=m.picking_id
-        UNION SELECT f.id FROM stock_picking f JOIN later ON f.return_id=later.id
-    )
-    SELECT GREATEST(LEAST(m.quantity, COALESCE(SUM(CASE
-               WHEN (a.usage,b.usage)=(dst.usage,src.usage)
-                   THEN CASE WHEN n.state='done' THEN n.quantity ELSE n.product_uom_qty END
-               WHEN (a.usage,b.usage)=(src.usage,dst.usage) AND n.state='done' THEN -n.quantity
-               ELSE 0 END),0) - (
-           SELECT COALESCE(SUM(o.quantity),0) FROM stock_move o
-           WHERE o.picking_id=m.picking_id AND o.id<m.id AND o.product_id=m.product_id AND o.uom_id=m.uom_id
-             AND o.state='done' AND o.is_scrap IS NOT TRUE)),0)
-    FROM later JOIN stock_move n ON n.picking_id=later.id AND n.company_id=m.company_id
-        AND n.product_id=m.product_id AND n.uom_id=m.uom_id AND n.state<>'cancel' AND n.is_scrap IS NOT TRUE
-    JOIN stock_location a ON a.id=n.location_id JOIN stock_location b ON b.id=n.location_dest_id)";
-
 /// An open move that carries an order line to or from the trading partner.
 pub struct OpenDemand {
     pub company: i64,

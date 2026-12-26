@@ -61,7 +61,7 @@ order date.
 The hook creates the picking, moves and immutable order/line links in its approval savepoint,
 then uses the standard stock confirmation method. Receipt and move identities have restrictive
 foreign keys. Cancelling the still-open direct receipt uses stock's cancellation operation in
-the same transaction as the order's cancel step. Completing a linked incoming move sets the purchase line's `qty_received` in its purchase unit. The calculation excludes scrap and independent returns. Attributing purchase credits is a separate contract.
+the same transaction as the order's cancel step. Completing a linked incoming move sets the purchase line's `qty_received` in its purchase unit. The calculation excludes scrap and independent returns, and counts goods that replace returned ones. Attributing purchase credits is a separate contract.
 
 A confirmed, unlocked order keeps its receipts in line with its lines. What is ordered, less what is
 received (without returns) and what is on an open receipt, gets a receipt. A raised quantity extends the
@@ -69,7 +69,7 @@ open receipt of the line in every step of a staged warehouse; when the line has 
 finished, the save creates one further receipt for all lines it changed. A lower quantity reduces the open
 receipts, the newest first. `purchase.order.action_create_receipt` (**Create Receipt**, shown while
 `receipt_missing` is set) does the same for goods whose receipt was cancelled or closed short. A replacement
-made with **Exchange** on a return counts for the goods sent back, although `qty_received` leaves it out. Setting a
+made with **Exchange** on a return is on an open receipt too, and `qty_received` counts it once it is done. Setting a
 cancelled order back to draft detaches its lines from the cancelled receipt, and the next approval creates a
 new one. Goods lines are still added on a new request for quotation, not on a confirmed order.
 

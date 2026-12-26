@@ -223,7 +223,8 @@ pub(super) async fn split(
     Ok(new_moves)
 }
 
-/// A generated demand cannot be reassigned to a different product, company or transfer.
+/// A generated demand cannot be reassigned to a different product, company or transfer. The goods
+/// that replace a return are checked against that return when they are done.
 pub(super) async fn guard_identity(
     tx: &mut Transaction,
     moves: &Records,
@@ -243,7 +244,9 @@ pub(super) async fn guard_identity(
     }
     moves.check_access(tx, Operation::Write).await?;
     let linked: Vec<i64> = tx.query(
-        "SELECT m.id FROM stock_move m WHERE m.id=ANY($1) AND (m.backorder_root_move_id IS NOT NULL OR EXISTS(SELECT 1 FROM stock_warehouse_transfer_stage stage WHERE stage.picking_id=m.picking_id)) ORDER BY m.id",
+        "SELECT m.id FROM stock_move m LEFT JOIN stock_picking p ON p.id=m.picking_id
+         WHERE m.id=ANY($1) AND ((m.backorder_root_move_id IS NOT NULL AND p.return_id IS NULL)
+            OR EXISTS(SELECT 1 FROM stock_warehouse_transfer_stage stage WHERE stage.picking_id=m.picking_id)) ORDER BY m.id",
         &[&moves.ids()],
     ).await?.iter().map(|row| row.try_get(0)).collect::<std::result::Result<_,_>>()
      .map_err(|e| Error::db("Could not read the original demand of this stock move.").with_source(e))?;

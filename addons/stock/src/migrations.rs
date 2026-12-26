@@ -252,3 +252,40 @@ async fn schedule_open_reservations(tx: &mut Transaction, _from: &SemverVersion)
     .await?;
     Ok(())
 }
+
+/// The replacement of returned goods and the return of a return belong to the demand of the first
+/// move since 1.22. A replacement made before names its return only, so its moves are matched with
+/// the returned ones by product and unit, in their order.
+#[erp_sdk::migration(addon = "stock", version = "1.22", stage = post)]
+async fn link_replacements_to_demand(tx: &mut Transaction, _from: &SemverVersion) -> Result<()> {
+    tx.execute(
+        "WITH RECURSIVE returned AS (
+             SELECT id,picking_id,product_id,uom_id,
+                    row_number() OVER (PARTITION BY picking_id,product_id,uom_id ORDER BY id) AS place,
+                    count(*) OVER (PARTITION BY picking_id,product_id,uom_id) AS places
+             FROM stock_move WHERE origin_returned_move_id IS NOT NULL AND is_scrap IS NOT TRUE AND quantity>0
+         ), replacing AS (
+             SELECT m.id,p.return_id,m.product_id,m.uom_id,
+                    row_number() OVER (PARTITION BY m.picking_id,m.product_id,m.uom_id ORDER BY m.id) AS place
+             FROM stock_move m JOIN stock_picking p ON p.id=m.picking_id AND p.return_id IS NOT NULL
+             WHERE m.origin_returned_move_id IS NULL AND m.is_scrap IS NOT TRUE
+         ), next(source,id) AS (
+             SELECT origin_returned_move_id,id FROM stock_move WHERE origin_returned_move_id IS NOT NULL
+             UNION ALL
+             SELECT r.id,n.id FROM replacing n JOIN returned r ON r.picking_id=n.return_id
+                AND r.product_id=n.product_id AND r.uom_id=n.uom_id AND r.place=LEAST(n.place,r.places)
+         ), chain(id,root,back) AS (
+             SELECT m.id,COALESCE(m.backorder_root_move_id,m.id),FALSE FROM stock_move m
+             WHERE m.origin_returned_move_id IS NULL AND m.id IN (SELECT source FROM next)
+               AND m.id NOT IN (SELECT id FROM replacing)
+             UNION ALL
+             SELECT next.id,chain.root,NOT chain.back FROM chain JOIN next ON next.source=chain.id
+         )
+         UPDATE stock_move m SET backorder_root_move_id=chain.root FROM chain
+         WHERE m.id=chain.id AND NOT chain.back AND m.id<>chain.root AND m.backorder_root_move_id IS NULL",
+        &[],
+    )
+    .await?;
+    tx.invalidate_model("stock.move", Some(&["backorder_root_move_id"]))
+        .await
+}
