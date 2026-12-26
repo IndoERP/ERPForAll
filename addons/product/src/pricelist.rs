@@ -10,7 +10,7 @@ use erp_sdk::prelude::*;
 
 /// Decimals a converted price keeps until its one rounding, in the unit and to the digits it is
 /// quoted in: a cent rounded per piece is ten dollars on a box of 1,000.
-const CONVERTED_PLACES: u32 = 12;
+pub const CONVERTED_PLACES: u32 = 12;
 
 /// Any other type is a
 /// programming error and is reported, not read as zero.

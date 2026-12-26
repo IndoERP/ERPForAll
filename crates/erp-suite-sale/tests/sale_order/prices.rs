@@ -906,6 +906,49 @@ fn a_box_of_cheap_pieces_is_priced_in_another_currency_without_a_rounding_per_pi
             assert_eq!(sold, dec(piece_price));
             assert!(sold.scale() <= 2, "{sold}");
         }
+        // a package adds its pieces up before it rounds: 1,000 at 0.0135 and one at 0.09
+        let tin = product(&mut tx, "Tin", "1000", &[]).await;
+        let package = create(
+            &mut tx,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Clips in a tin".into()))
+                .set_cell("type", Cell::Str("combo".into()))
+                .set_cell("bundle_pricing", Cell::Str("components".into())),
+        )
+        .await;
+        let packages = tx.env().records("product.product").unwrap();
+        let packages = packages.browse([package]).unwrap();
+        let template = packages.related(&mut tx, "product_tmpl_id").await.unwrap();
+        for (name, part, quantity) in [("Clips", clip, "1000"), ("Tin", tin, "1")] {
+            create(
+                &mut tx,
+                "product.bundle.slot",
+                RawVals::new()
+                    .set_cell("name", Cell::Str(name.into()))
+                    .set_cell("product_tmpl_id", Cell::Id(template.ids()[0]))
+                    .set_cell("default_product_id", Cell::Id(part))
+                    .set_cell("quantity", Cell::Decimal(dec(quantity))),
+            )
+            .await;
+        }
+        let line = add_line(
+            &mut tx,
+            &abroad,
+            RawVals::new().set_cell("product_id", Cell::Id(package)),
+        )
+        .await;
+        assert_eq!(amount(&mut tx, &line, "price_unit").await, dec("13.59"));
+        let Cell::Json(kept) = line.cell(&mut tx, "bundle_snapshot").await.unwrap() else {
+            panic!("the package keeps its parts");
+        };
+        let shares: Vec<_> = kept["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|part| dec(part["weight"].as_str().unwrap()))
+            .collect();
+        assert_eq!(shares, [dec("13.5"), dec("0.09")]);
         tx.rollback().await.unwrap();
     });
 }
