@@ -1269,7 +1269,7 @@ fn cash_rounding_settles_the_original_invoice_and_reverses_the_actual_cash() {
         // A rerun of the migration cannot zero a real adjustment.
         tx.flush().await.unwrap();
         let migration =
-            include_str!("../../../addons/point_of_sale/migrations/1.10/post-cash-rounding.sql");
+            include_str!("../../../addons/point_of_sale/migrations/1.9/post-cash-rounding.sql");
         tx.execute(migration, &[]).await.unwrap();
         assert_eq!(tx.execute(migration, &[]).await.unwrap(), 0);
         tx.invalidate_all().await.unwrap();
