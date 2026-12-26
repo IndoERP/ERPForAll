@@ -476,14 +476,37 @@ pub struct SaleOrderOption {
     #[field(float, digits = "Discount", default = 0, string = "Discount (%)")]
     pub discount: Decimal,
     /// True once added to the main order lines.
-    #[field(
-        boolean,
-        readonly = true,
-        default = false,
-        copy = false,
-        string = "Added to Order"
-    )]
+    #[field(boolean, readonly = true, default = false, string = "Added to Order")]
     pub is_present: bool,
+}
+
+/// Lets the optional products of `deleted` quotation lines be added again, once no line of the
+/// product is left.
+pub(crate) async fn release_options(
+    tx: &mut Transaction,
+    env: &Env,
+    deleted: &[crate::line::LineFacts],
+) -> Result<()> {
+    let sold: BTreeSet<(RecId, RecId)> = deleted
+        .iter()
+        .filter(|line| matches!(line.state.as_str(), "draft" | "sent"))
+        .filter_map(|line| line.order.zip(line.product))
+        .collect();
+    for (order, product) in sold {
+        let same = Domain::and([
+            Domain::condition("order_id", Operator::Eq, order.get())?,
+            Domain::condition("product_id", Operator::Eq, product.get())?,
+        ]);
+        let lines = env.records("sale.order.line")?.search(tx, &same).await?;
+        if lines.is_empty() {
+            env.records("sale.order.option")?
+                .search(tx, &same)
+                .await?
+                .write_base(tx, RawVals::new().set_cell("is_present", Cell::Bool(false)))
+                .await?;
+        }
+    }
+    Ok(())
 }
 
 #[methods(SaleOrderOption, addon = "sale")]

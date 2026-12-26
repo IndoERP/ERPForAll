@@ -231,6 +231,7 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   without product. Optional products not yet added follow in the same way: a price that is not the one
   of the former pricelist and date counts as set by hand, and is converted to a new currency.
   `action_update_prices` gives product lines and these options the list price, whoever set theirs.
+  A copy of an order keeps the prices, and hand-set ones stay hand-set; it has no down payments.
   The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
 - **The form.** A new quotation starts with the active company (`default_get`) and a new line does
   not need a typed description: it takes the product's (an empty or null description counts as not

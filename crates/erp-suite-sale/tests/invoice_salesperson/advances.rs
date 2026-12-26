@@ -510,6 +510,29 @@ fn a_final_bill_uses_its_own_tax_rate_for_the_deducted_advance() {
 }
 
 #[test]
+fn a_copied_order_has_no_down_payment_of_the_original() {
+    run(async {
+        let f = setup().await;
+        let mut tx = f.installed.begin(SUPERUSER_ID).await.unwrap();
+        let order = confirmed_sale(&mut tx, f.company, f.customer, f.seller, f.desk).await;
+        let first = request(&mut tx, f.company, &order, true, "percentage", 30).await;
+        let _: Value = first
+            .call(&mut tx, "action_create_invoices", ())
+            .await
+            .unwrap();
+        let mut advances = Vec::new();
+        for order in [order.clone(), order.copy(&mut tx, None).await.unwrap()] {
+            amount(&mut tx, &order, "amount_total", 200).await;
+            let lines = order.related(&mut tx, "order_line").await.unwrap();
+            advances.push(lines.cells(&mut tx, "is_downpayment").await.unwrap());
+        }
+        let [product, advance] = [false, true].map(Cell::Bool);
+        assert_eq!(advances, [vec![product.clone(), advance], vec![product]]);
+        tx.rollback().await.unwrap();
+    });
+}
+
+#[test]
 fn customer_deposits_are_liabilities_and_credit_notes_reduce_available_amounts() {
     run(async {
         let f = setup().await;
