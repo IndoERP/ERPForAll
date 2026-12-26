@@ -202,7 +202,7 @@ fn a_running_plan_buys_once_for_its_own_warehouse_and_only_for_open_weeks() {
         let shop = shop().await;
         let mut tx = shop.begin(shop.admin).await;
         let plan = shop.plan(&mut tx).await;
-        shop.rule(&mut tx, shop.bought, "buy", 5).await;
+        let rule = shop.rule(&mut tx, shop.bought, "buy", 5).await;
         // Ten were expected three weeks ago and nothing was sold: no demand is left of that week.
         shop.forecast(&mut tx, shop.bought, -3, 10).await;
         assert_eq!(requirements(&mut tx, &plan).await, []);
@@ -281,6 +281,27 @@ fn a_running_plan_buys_once_for_its_own_warehouse_and_only_for_open_weeks() {
             .unwrap();
         // The goods arrive in the input location and are stored from there: one receipt of ten.
         assert_eq!(requirements(&mut tx, &plan).await, []);
+        // Ten cover the demand of seven, but not a buffer of five as well.
+        let rule = rule.with_env(tx.env());
+        for (safety, expected) in [(5, vec![Decimal::from(5)]), (3, vec![])] {
+            rule.write(
+                &mut tx,
+                RawVals::new().set_cell("safety_stock", Cell::Decimal(safety.into())),
+            )
+            .await
+            .unwrap();
+            let open = requirements(&mut tx, &plan).await;
+            let quantities: Vec<_> = open.iter().map(|p| p.2).collect();
+            assert_eq!(quantities, expected, "safety stock {safety}");
+        }
+        rule.write(
+            &mut tx,
+            RawVals::new().set_cell("safety_stock", Cell::Decimal((-1).into())),
+        )
+        .await
+        .unwrap();
+        let refused = tx.flush().await.unwrap_err();
+        assert!(refused.to_string().contains("safety stock"), "{refused}");
     });
 }
 

@@ -17,6 +17,7 @@ fn make(lead: i32, lot: i32) -> Rule {
     Rule {
         lead,
         lot: lot.into(),
+        safety: Decimal::ZERO,
         vendor: None,
     }
 }
@@ -24,6 +25,7 @@ fn buy(lead: i32, lot: i32) -> Rule {
     Rule {
         lead,
         lot: lot.into(),
+        safety: Decimal::ZERO,
         vendor: Some(777),
     }
 }
@@ -52,6 +54,31 @@ fn actual_sales_consume_only_the_forecast_in_their_bucket() {
         forecast_remaining(12.into(), 15.into()).unwrap(),
         Decimal::ZERO
     );
+}
+
+#[test]
+fn supply_keeps_the_safety_stock_and_ignores_it_while_stock_is_enough() {
+    for (stock, safety, expected) in [
+        (250, 200, vec![190.into()]),
+        (250, 0, vec![]),
+        (440, 200, vec![]),
+        (439, 200, vec![Decimal::ONE]),
+        // Stock that is below the buffer already is filled up with the first need.
+        (0, 200, vec![440.into()]),
+    ] {
+        let mut x = Inputs::default();
+        x.balances.insert(1, stock.into());
+        x.needs.insert(1, vec![demand(10, 240, 1)]);
+        x.rules.insert(
+            1,
+            Rule {
+                safety: safety.into(),
+                ..buy(3, 1)
+            },
+        );
+        let quantities: Vec<Decimal> = x.proposals().unwrap().iter().map(|p| p.qty).collect();
+        assert_eq!(quantities, expected, "stock {stock}, safety stock {safety}");
+    }
 }
 
 #[test]

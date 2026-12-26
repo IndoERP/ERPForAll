@@ -3,7 +3,7 @@ use crate::{decode, engine::*, models::*, planner, scoped};
 use erp_sdk::{Command, Operation, prelude::*, serde_json::json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const SUPPLY_RULES: &str = "SELECT id,product_id,sourcing,vendor_id,lead_days,lot_multiple FROM mrp_supply_rule WHERE warehouse_id=$1 AND company_id=$2";
+const SUPPLY_RULES: &str = "SELECT id,product_id,sourcing,vendor_id,lead_days,lot_multiple,safety_stock FROM mrp_supply_rule WHERE warehouse_id=$1 AND company_id=$2";
 
 const PUBLISHED_REVISIONS: &str = "SELECT id,product_id,quantity,effective_from,effective_to FROM mrp_bom WHERE company_id=$1 AND state='published'";
 
@@ -196,6 +196,7 @@ pub(super) async fn inputs(
             Rule {
                 lead: r.try_get(4).map_err(decode)?,
                 lot: r.try_get(5).map_err(decode)?,
+                safety: r.try_get(6).map_err(decode)?,
                 vendor,
             },
         );

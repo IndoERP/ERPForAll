@@ -27,6 +27,7 @@ pub struct Demand {
 pub struct Rule {
     pub lead: i32,
     pub lot: Decimal,
+    pub safety: Decimal,
     pub vendor: Option<i64>,
 }
 pub struct Revision {
@@ -261,7 +262,15 @@ impl Inputs {
             let mut receipts = self.receipts.remove(&product).unwrap_or_default();
             receipts.sort_by_key(|r| r.0);
             let mut receipts = receipts.into_iter().peekable();
-            let mut balance = self.balances.remove(&product).unwrap_or_default();
+            // shortcut: supply is proposed per need, so a product without demand in the plan is not
+            // filled up to its safety stock. Give the buffer a need of its own if users ask for that.
+            let safety = self.rules.get(&product).map_or(Decimal::ZERO, |r| r.safety);
+            let mut balance = self
+                .balances
+                .remove(&product)
+                .unwrap_or_default()
+                .checked_sub(safety)
+                .ok_or_else(precision)?;
             for need in needs {
                 while let Some((_, qty)) = receipts.next_if(|r| r.0 <= need.day) {
                     balance = balance.checked_add(qty).ok_or_else(precision)?;
