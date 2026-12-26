@@ -163,6 +163,16 @@ pub struct ProjectTask {
         string = "Blocked By"
     )]
     pub depend_on_ids: Vec<RecId>,
+    /// `blocked` while the task and one of its active predecessors are open, whether or not the
+    /// user may read that predecessor. It informs; the task can still move and finish.
+    #[field(
+        selection,
+        selection = [("blocked", "Blocked")],
+        compute = "_compute_dependency_state",
+        compute_sudo,
+        string = "Dependencies"
+    )]
+    pub dependency_state: Option<Arc<str>>,
     /// The task this one is a subtask of. Deleting the parent keeps its subtasks as tasks of
     /// their own.
     #[field(
@@ -421,6 +431,35 @@ async fn complete_new_task(
 
 #[methods(ProjectTask, addon = "project")]
 impl ProjectTask {
+    #[compute(depends = [
+        "state",
+        "depend_on_ids",
+        "depend_on_ids.state",
+        "depend_on_ids.active"
+    ])]
+    fn _compute_dependency_state(batch: &mut Batch<'_, ProjectTask>) -> Result<()> {
+        let open = |state: &Option<Arc<str>>| {
+            !state
+                .as_deref()
+                .is_some_and(|state| CLOSED_STATES.contains(&state))
+        };
+        for i in batch.indices() {
+            let predecessors = batch.get(i, ProjectTask::DEPEND_ON_IDS)?;
+            let blocked = open(&batch.get(i, ProjectTask::STATE)?)
+                && batch
+                    .values_of(ProjectTask::STATE, &predecessors)?
+                    .iter()
+                    .zip(batch.values_of(ProjectTask::ACTIVE, &predecessors)?)
+                    .any(|(state, active)| active && open(state));
+            batch.set(
+                i,
+                ProjectTask::DEPENDENCY_STATE,
+                blocked.then(|| Arc::from("blocked")),
+            )?;
+        }
+        Ok(())
+    }
+
     /// A new task's company in the form: the `default_project_id` project's company, else the
     /// user's current company; plus an optional default deadline offset from Project settings.
     #[method(override)]

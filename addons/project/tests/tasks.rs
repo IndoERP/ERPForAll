@@ -438,6 +438,71 @@ async fn moving_a_task_to_another_project_moves_it_to_that_projects_first_stage(
     h.cleanup().await.unwrap();
 }
 
+/// A task shows that it is blocked while it and one of its active predecessors are open, and the
+/// Blocked filter of the views finds the same tasks. Nothing stops the task from finishing.
+#[tokio::test]
+async fn an_open_predecessor_shows_on_the_task_until_it_is_closed() {
+    let h = harness().await;
+    let mut tx = begin(&h).await;
+    let views = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("views/project_task_views.xml"),
+    )
+    .unwrap();
+    let filter = views
+        .split("<filter name=\"blocked\" string=\"Blocked\" domain=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .expect("the Blocked filter");
+    let filter = filter
+        .replace('(', "[")
+        .replace(')', "]")
+        .replace('\'', "\"");
+    let filter = Domain::from_json(&erp_sdk::serde_json::from_str(&filter).unwrap()).unwrap();
+    let floor = task(&mut tx, task_vals("Cast the floor")).await;
+    let walls = task(&mut tx, task_vals("Build the walls")).await;
+    let tiles = task(
+        &mut tx,
+        task_vals("Lay the tiles").set_commands(
+            "depend_on_ids",
+            [floor, walls].map(|id| Command::link(RecId::from_real(id).unwrap())),
+        ),
+    )
+    .await;
+    let set = |field: &'static str, value: Cell| RawVals::new().set_cell(field, value);
+    // each step changes one task; then: are the tiles blocked?
+    for (id, vals, blocked) in [
+        (walls, set("state", text("approved")), true),
+        (walls, set("state", text("done")), true),
+        (floor, set("state", text("cancelled")), false),
+        (floor, set("state", text("waiting")), true),
+        (floor, set("active", Cell::Bool(false)), false),
+        (floor, set("active", Cell::Bool(true)), true),
+        (tiles, set("state", text("done")), false),
+    ] {
+        let step = format!("{vals:?} on {id}");
+        try_write(&mut tx, "project.task", &[id], vals)
+            .await
+            .unwrap();
+        let expected = if blocked { text("blocked") } else { Cell::Null };
+        assert_eq!(
+            task_cell(&mut tx, tiles, "dependency_state").await,
+            expected,
+            "{step}"
+        );
+        for id in [floor, walls] {
+            assert_eq!(
+                task_cell(&mut tx, id, "dependency_state").await,
+                Cell::Null,
+                "a task without predecessors is not blocked"
+            );
+        }
+        let found = tasks(&tx).search(&mut tx, &filter).await.unwrap().ids();
+        assert_eq!(found, if blocked { vec![tiles] } else { vec![] }, "{step}");
+    }
+    tx.rollback().await.unwrap();
+    h.cleanup().await.unwrap();
+}
+
 /// A milestone with tasks does not go to another project without them.
 #[tokio::test]
 async fn a_milestone_moves_to_another_project_only_with_its_tasks() {
