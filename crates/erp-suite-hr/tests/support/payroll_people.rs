@@ -132,6 +132,37 @@ async fn rule(
     .await;
 }
 
+/// The bank file dialog for `batch`, not yet generated.
+async fn bank_file(tx: &mut Transaction, batch: &Records, channel: &str) -> Records {
+    create(
+        tx,
+        "hr.payroll.bank.export",
+        RawVals::new()
+            .set_cell("run_id", Cell::Id(batch.int().unwrap()))
+            .set_cell("channel", Cell::Str(channel.into()))
+            .set_cell("file_id", Cell::Str("QATEST".into()))
+            .set_cell("debit_account", Cell::Str("1234567890".into()))
+            .set_cell("payment_date", Cell::Date(day(12, 28))),
+    )
+    .await
+}
+
+/// Generate the file: the number of payments, the total and the text.
+async fn generate(tx: &mut Transaction, dialog: &Records) -> (Cell, Cell, String) {
+    dialog
+        .call::<_, Value>(tx, "action_generate", ())
+        .await
+        .unwrap();
+    let Cell::Bytes(content) = dialog.cell(tx, "content").await.unwrap() else {
+        panic!("no bank file")
+    };
+    (
+        dialog.cell(tx, "recipients").await.unwrap(),
+        dialog.cell(tx, "total").await.unwrap(),
+        String::from_utf8(content.to_vec()).unwrap(),
+    )
+}
+
 /// Everything here happens in a company of its own and is rolled back.
 pub async fn check(tx: &mut Transaction, currency: i64) {
     let undone = tx
@@ -162,6 +193,7 @@ pub async fn check(tx: &mut Transaction, currency: i64) {
             an_adjustment_pays_only_its_inputs(tx, &office, &leaver, &colleague).await;
             departed_employees_are_paid_until_the_last_day(tx, &office, &leaver, &colleague).await;
             a_new_contract_stays_on_the_payroll(tx, &office).await;
+            a_partial_month_is_paid_in_whole_rupiah(tx, &office).await;
             Err::<(), _>(Error::user("undo the payroll office"))
         })
         .await
@@ -347,4 +379,65 @@ async fn a_new_contract_stays_on_the_payroll(tx: &mut Transaction, office: &Offi
         [Decimal::from(5_000_000), Decimal::from(6_000_000)]
     );
     assert!(paid(tx, &september, &contractor).await.is_empty());
+}
+
+/// 17 of 30 days of 10,000,000 is 5,666,666.67: the slip pays 5,666,667, and the bank file pays
+/// the same. A slip with a fraction from before does not block the file of its batch.
+async fn a_partial_month_is_paid_in_whole_rupiah(tx: &mut Transaction, office: &Office) {
+    let account = |vals: RawVals, number: &str| {
+        vals.set_cell("bank_account_number", Cell::Str(number.into()))
+            .set_cell("payroll_bank_channel", Cell::Str("bsi".into()))
+            .set_cell("payroll_bank_code", Cell::Str("451".into()))
+    };
+    let mut people = Vec::new();
+    for (name, number, from) in [
+        ("Full month", "001111111111", day(11, 1)),
+        ("Mid month", "002222222222", day(11, 14)),
+    ] {
+        let person = create(
+            tx,
+            "hr.employee",
+            account(named(name, office.company), number),
+        )
+        .await;
+        office
+            .contract(tx, &person, from, Some(day(11, 30)), 10_000_000)
+            .await;
+        people.push(person);
+    }
+    let november = office.batch(tx, "regular", day(11, 1), day(11, 30)).await;
+    compute(tx, &november).await;
+    assert_eq!(
+        paid(tx, &november, &people[0]).await,
+        [Decimal::from(10_000_000)]
+    );
+    assert_eq!(
+        paid(tx, &november, &people[1]).await,
+        [Decimal::from(5_666_667)]
+    );
+    november
+        .call::<_, ()>(tx, "action_approve", ())
+        .await
+        .unwrap();
+    let dialog = bank_file(tx, &november, "bsi").await;
+    let (recipients, total, content) = generate(tx, &dialog).await;
+    assert_eq!(recipients, Cell::Int(2));
+    assert_eq!(total, Cell::Decimal(Decimal::from(15_666_667)));
+    assert!(
+        content.contains("D|002222222222|IDR|5666667|PAY-"),
+        "{content}"
+    );
+    // the sealed program cannot write a clear amount
+    if env!("CARGO_CRATE_NAME") == "payroll" {
+        tx.execute(
+            "UPDATE hr_payslip SET net_amount=5666666.67 WHERE run_id=$1 AND employee_id=$2",
+            &[&november.int().unwrap(), &people[1].int().unwrap()],
+        )
+        .await
+        .unwrap();
+        tx.invalidate_all().await.unwrap();
+        let (_, total, same) = generate(tx, &dialog).await;
+        assert_eq!(total, Cell::Decimal(Decimal::from(15_666_667)));
+        assert_eq!(same, content);
+    }
 }

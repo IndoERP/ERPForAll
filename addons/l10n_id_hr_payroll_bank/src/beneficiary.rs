@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::file::{Channel, Payment};
-use erp_sdk::{Load, Operation, prelude::*};
+use erp_sdk::{
+    Load, Operation,
+    money::{Increment, RoundingMode},
+    prelude::*,
+};
 use std::collections::BTreeMap;
 
 erp_sdk::model_ref!(Run = "hr.payslip.run");
@@ -347,7 +351,10 @@ pub(super) async fn payments(
     let totals = employee_totals(tx, run, None).await?;
     let mut destinations = frozen(tx, run, None).await?;
     let mut payments = Vec::new();
+    // Slips computed before payroll rounded to whole rupiah can still have a fraction.
+    let rupiah = Increment::new(Decimal::ONE)?;
     for (employee, amount) in totals {
+        let amount = rupiah.quantize(amount, RoundingMode::HalfAwayFromZero)?;
         let destination = destinations.remove(&employee).ok_or_else(|| {
             Error::validation(format!(
                 "Confirm the missing beneficiary for employee {employee} in this payroll batch."

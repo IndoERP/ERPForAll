@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use crate::engine::{FormulaContext, formula};
 use crate::models::Rule;
+use crate::workflow::pay_rounding;
 use erp_sdk::{
     Operation, ValueMap,
     money::{Increment, RoundingMode},
@@ -160,11 +161,7 @@ impl Preview {
             return Err(Error::validation("Provide a salary formula and a sample."));
         };
         let currency = rule.related(tx, "currency_id").await?;
-        let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
-            return Err(Error::validation(
-                "Configure the company currency rounding.",
-            ));
-        };
+        let rounding = pay_rounding(tx, &currency).await?;
         let raw = formula(&source, &sample(&input)?)?;
         let result = Increment::new(rounding)?.quantize(raw, RoundingMode::HalfAwayFromZero)?;
         Ok(Value::Map(

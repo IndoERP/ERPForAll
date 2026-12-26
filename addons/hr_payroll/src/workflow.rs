@@ -661,6 +661,19 @@ fn localized_amount(value: &Value) -> Result<(Decimal, Option<Json>)> {
     ))
 }
 
+/// The step that payslip lines are rounded to. Banks pay whole rupiah only, while the rupiah
+/// currency record keeps two decimals.
+pub(crate) async fn pay_rounding(tx: &mut Transaction, currency: &Records) -> Result<Decimal> {
+    let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
+        return Err(Error::validation(
+            "Set currency rounding on this payroll company.",
+        ));
+    };
+    if currency.cell(tx, "name").await? == Cell::Str("IDR".into()) {
+        return Ok(rounding.max(Decimal::ONE));
+    }
+    Ok(rounding)
+}
 async fn calculate(
     tx: &mut Transaction,
     run: &Records,
@@ -674,11 +687,7 @@ async fn calculate(
     let structures = pay.iter().map(|p| p.structure).collect::<BTreeSet<_>>();
     let company_record = run.env().records("res.company")?.browse([company])?;
     let currency = company_record.related(tx, "currency_id").await?;
-    let Cell::Decimal(rounding) = currency.cell(tx, "rounding").await? else {
-        return Err(Error::validation(
-            "Set currency rounding on this payroll company.",
-        ));
-    };
+    let rounding = pay_rounding(tx, &currency).await?;
     let increment = Increment::new(rounding)?;
     let at = date(header, "date_to")?.to_string();
     let mut rules = rows(
