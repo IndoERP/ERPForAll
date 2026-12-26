@@ -73,7 +73,7 @@ Posting checks the remaining quantities and amounts again after approval, includ
 ## Recording and Settling Vendor Bills
 
 1. Navigate to **Accounting → Vendors → Bills** and click **New** (or create a draft bill directly from a confirmed Purchase Order—see [Purchasing and Receipts](buy-and-receive.md)).
-2. Select the **Vendor**, enter the **Bill Date** and vendor invoice **Reference**, and verify the **Journal** and **Accounting Date**.
+2. Select the **Vendor**, enter the **Bill Date** and the **Vendor Invoice Number** printed on the vendor's document, and verify the **Journal** and **Accounting Date**.
 3. Add expense or inventory lines under **Invoice Lines**, verify purchase taxes and total, click **Save**, and click **Confirm** to post (assigning a sequence such as `BILL/2026/11/0021`).
 4. Click **Register Payment** when paying the vendor to post the outgoing payment and update the bill status to **PAID**.
 
@@ -124,6 +124,7 @@ The tax in company currency is calculated and rounded for each line. Ask your ta
 ## Troubleshooting AR/AP Posting
 
 * **Missing Bill Date**: Vendor bills require an explicit **Bill Date** before posting (especially when generated from a Purchase Order). Fill **Bill Date** on the form header before clicking **Confirm**.
+* **Vendor Invoice Number Already Booked**: **Confirm** refuses a bill whose **Vendor Invoice Number** is on another posted bill of the same vendor, and names that bill. Correct the number, or cancel the draft if the invoice was entered twice. To replace the posted bill, give it a **Full Refund** first. If the vendor billed several orders on one invoice, add the order to the number, for example `INV-0912 / PO00012`. A bill without a number is not checked.
 * **Bill From a Locked Month**: If the **Hard Lock Date** refuses a late bill, keep its **Bill Date**, move the **Accounting Date** to an open month and click **Confirm** again.
 * **Reopening or Fixing a Posted Document**: Posted invoices and bills are immutable for audit integrity. Use **Credit Note** / **Refund** to reverse mistakes rather than deleting posted documents.
 * **Invoice Still Open After Payment**: Confirm that the payment was posted to a reconcilable receivable/payable partner account and open the **Payments** smart button to verify reconciliation.

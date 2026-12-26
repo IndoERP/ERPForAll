@@ -2422,3 +2422,6 @@ mod tax_rate;
 
 #[path = "invoices/credits.rs"]
 mod credits;
+
+#[path = "invoices/vendor_numbers.rs"]
+mod vendor_numbers;

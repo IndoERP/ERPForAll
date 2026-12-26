@@ -970,8 +970,7 @@ pub async fn document(
         .set_cell("move_type", Cell::Str(kind.into()))
         .set_cell("partner_id", order.cell(tx, partner).await?)
         .set_cell("currency_id", order.cell(tx, "currency_id").await?)
-        .set_cell("ref", name.clone())
-        .set_cell("invoice_origin", name)
+        .set_cell("invoice_origin", name.clone())
         .set_cell(
             "invoice_date",
             Cell::Date(erp_addon_base::company_calendar::business_date(tx, company).await?),
@@ -980,8 +979,12 @@ pub async fn document(
     if let term @ Cell::Id(_) = order.cell(tx, "payment_term_id").await? {
         vals.insert("invoice_payment_term_id".into(), term);
     }
-    if customer && let user @ Cell::Id(_) = order.cell(tx, "user_id").await? {
-        vals.insert("invoice_user_id".into(), user);
+    // the reference of a vendor document is the number on the vendor's own invoice
+    if customer {
+        vals.insert("ref".into(), name);
+        if let user @ Cell::Id(_) = order.cell(tx, "user_id").await? {
+            vals.insert("invoice_user_id".into(), user);
+        }
     }
     let created = env.records("account.move")?.create(tx, vec![vals]).await?;
     created.check_access(tx, Operation::Read).await?;
