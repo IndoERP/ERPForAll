@@ -9,7 +9,7 @@ mod contract;
 mod declarations;
 mod history;
 mod statute;
-use erp_sdk::{Load, Operation, ValueMap, prelude::*};
+use erp_sdk::{ErrorKind, Load, Operation, ValueMap, prelude::*};
 use std::collections::{BTreeMap, BTreeSet};
 
 type Row = BTreeMap<String, Value>;
@@ -116,6 +116,51 @@ fn opt_date(value: Option<&Value>) -> Result<Option<Date>> {
 }
 fn valid<T>(r: std::result::Result<T, &'static str>) -> Result<T> {
     r.map_err(Error::validation)
+}
+/// Each message to the payroll staff, with the employees that it concerns.
+type Problems = BTreeMap<String, BTreeSet<i64>>;
+/// Keep a validation error for the message that names everybody; any other error stops at once.
+fn note(problems: &mut Problems, employee: i64, error: Error) -> Result<()> {
+    if error.kind() != ErrorKind::Validation {
+        return Err(error);
+    }
+    problems
+        .entry(error.message().to_owned())
+        .or_default()
+        .insert(employee);
+    Ok(())
+}
+/// Stop with every problem and the names of its employees, the first ten.
+async fn refuse(tx: &mut Transaction, env: &Env, problems: Problems) -> Result<()> {
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let people: BTreeSet<i64> = problems.values().flatten().copied().collect();
+    let names: BTreeMap<i64, String> = env
+        .records("hr.employee")?
+        .browse(people)?
+        .read_with(tx, &["id", "name"], Load::Raw)
+        .await?
+        .into_iter()
+        .map(|row| Ok((id(row.get("id"))?, text_of(row.get("name"))?.to_owned())))
+        .collect::<Result<_>>()?;
+    let messages: Vec<String> = problems
+        .into_iter()
+        .map(|(message, people)| {
+            let mut who: Vec<&str> = people
+                .iter()
+                .filter_map(|person| names.get(person).map(String::as_str))
+                .collect();
+            who.sort_unstable();
+            let more = match who.len() {
+                0..=10 => String::new(),
+                all => format!(" and {} more", all - 10),
+            };
+            who.truncate(10);
+            format!("{}{more}: {message}", who.join(", "))
+        })
+        .collect();
+    Err(Error::validation(messages.join("\n")))
 }
 const PROFILE_FIELDS: &[&str] = &[
     "id",
@@ -789,6 +834,7 @@ impl IndonesiaRun {
         let mut amounts = Vec::with_capacity(contexts.len());
         let empty_prior = history::Prior::default();
         let audit_template = audit::Audit::new(&code, period);
+        let mut problems = Problems::new();
         for (ctx, employee) in contexts.into_iter().zip(employees) {
             let profile = map(ctx.get("indonesian_payroll_profile"))?;
             let calc = CalcRow {
@@ -799,7 +845,13 @@ impl IndonesiaRun {
             };
             let prior = history.get(&employee).unwrap_or(&empty_prior);
             let mut audit = audit_template.clone();
-            let value = calc.amount(&code, prior, &mut audit)?;
+            let value = match calc.amount(&code, prior, &mut audit) {
+                Ok(value) => value,
+                Err(error) => {
+                    note(&mut problems, employee, error)?;
+                    continue;
+                }
+            };
             if code == "ID_PPH21" {
                 let prior = history.entry(employee).or_default();
                 let gross = calc.prior_line("ID_TAX_GROSS")?;
@@ -816,6 +868,7 @@ impl IndonesiaRun {
             }
             amounts.push(audit.output(value));
         }
+        refuse(tx, this.env(), problems).await?;
         Ok(Value::list(amounts))
     }
 }
