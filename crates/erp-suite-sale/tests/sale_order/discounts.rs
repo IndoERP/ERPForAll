@@ -747,21 +747,32 @@ fn a_quotation_in_another_currency_converts_its_discounts_and_options() {
             assert_eq!(amount(&mut tx, &option, "price_unit").await, dec(extra));
             assert_eq!(amount(&mut tx, &order, "amount_total").await, dec(total));
         }
-        // a price given with the change is already in the new currency
-        write(
-            &mut tx,
-            &order,
-            to(abroad).set_commands(
-                "order_line",
-                [Command::update(
-                    id(reduction.ids()[0]),
-                    RawVals::new().set_cell("price_unit", Cell::Decimal(dec("-5"))),
-                )],
-            ),
-        )
-        .await
-        .unwrap();
-        assert_eq!(amount(&mut tx, &order, "amount_total").await, dec("85"));
+        // a price given with the change is already in the new currency, also the same number
+        for (pricelist, discount, total) in [
+            (abroad, "-20", "70"),
+            (local, "-20", "80"),
+            (abroad, "-5", "85"),
+        ] {
+            let price =
+                |value: &str| RawVals::new().set_cell("price_unit", Cell::Decimal(dec(value)));
+            write(
+                &mut tx,
+                &order,
+                to(pricelist)
+                    .set_commands(
+                        "order_line",
+                        [Command::update(id(reduction.ids()[0]), price(discount))],
+                    )
+                    .set_commands(
+                        "sale_order_option_ids",
+                        [Command::update(id(option.ids()[0]), price("50"))],
+                    ),
+            )
+            .await
+            .unwrap();
+            assert_eq!(amount(&mut tx, &order, "amount_total").await, dec(total));
+            assert_eq!(amount(&mut tx, &option, "price_unit").await, dec("50"));
+        }
         // and a line removed with it stays away
         write(
             &mut tx,

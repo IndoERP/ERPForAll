@@ -525,11 +525,13 @@ pub(crate) async fn reprice(
 }
 
 /// The amounts of `orders` that no price list gives, as (record, order, price): the lines without
-/// product, such as discounts and coupons, and the optional products not added yet.
+/// product, such as discounts and coupons, and the optional products not added yet. A price that
+/// the change `vals` gives is left out.
 pub(crate) async fn unlisted_prices(
     tx: &mut Transaction,
     lines: &Records,
     orders: &BTreeSet<i64>,
+    vals: &RawVals,
 ) -> Result<Vec<(Records, i64, Decimal)>> {
     let kinds = lines.cells(tx, "display_type").await?;
     let products = lines.cells(tx, "product_id").await?;
@@ -558,7 +560,26 @@ pub(crate) async fn unlisted_prices(
         )
         .await?;
     let mut out = Vec::new();
-    for records in [lines.browse(unlisted)?, options] {
+    for (field, records) in [
+        ("order_line", lines.browse(unlisted)?),
+        ("sale_order_option_ids", options),
+    ] {
+        let given: BTreeSet<RecId> = vals
+            .commands(field)
+            .into_iter()
+            .flatten()
+            .filter_map(|command| match command {
+                Command::Update(id, vals) if vals.contains("price_unit") => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let records = records.browse_ids(
+            records
+                .rec_ids()
+                .iter()
+                .copied()
+                .filter(|id| !given.contains(id)),
+        );
         let owners = records.cells(tx, "order_id").await?;
         let prices = records.cells(tx, "price_unit").await?;
         for (record, (owner, price)) in records.iter().zip(owners.iter().zip(&prices)) {

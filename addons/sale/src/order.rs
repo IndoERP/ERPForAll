@@ -1332,7 +1332,7 @@ impl SaleOrder {
                 )
                 .await?;
             let manual = crate::amounts::manual_prices(tx, &lines).await?;
-            let unlisted = crate::amounts::unlisted_prices(tx, &lines, &ids).await?;
+            let unlisted = crate::amounts::unlisted_prices(tx, &lines, &ids, &vals).await?;
             Some((prior_currencies, lines, manual, unlisted))
         } else {
             None
