@@ -446,11 +446,12 @@
     <field name="name">account.move.reversal.form</field>
     <field name="model">account.move.reversal</field>
     <field name="arch" type="xml">
-      <form string="Credit Note" record_mode="record">
+      <form string="Reversal" record_mode="record">
         <group>
           <group>
             <field name="move_id" readonly="1"/>
-            <field name="refund_method"/>
+            <field name="move_type" invisible="1"/>
+            <field name="refund_method" invisible="move_type == 'entry'"/>
             <field name="reason" placeholder="e.g. Returned goods or billing correction"/>
           </group>
           <group>

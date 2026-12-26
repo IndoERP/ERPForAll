@@ -103,6 +103,14 @@ pub struct AccountMove {
         string = "Full reversal of"
     )]
     pub full_reversal_of_id: Option<RecId>,
+    /// The draft or posted entry that reverses this journal entry.
+    #[field(
+        many2one,
+        comodel = "account.move",
+        compute = "_compute_reversal_id",
+        string = "Reversed By"
+    )]
+    pub reversal_id: Option<RecId>,
     /// A correction to the line amount that leaves the billed units unchanged.
     #[field(
         boolean,
@@ -765,7 +773,7 @@ impl AccountMove {
             ));
         }
         sup.call(tx, &unchecked(this.as_records()), ()).await?;
-        tx.invalidate_model("account.move", Some(&["reset_blocked"]))
+        tx.invalidate_model("account.move", Some(&["reset_blocked", "reversal_id"]))
             .await
     }
 }
