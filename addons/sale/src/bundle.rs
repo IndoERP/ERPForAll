@@ -522,29 +522,31 @@ fn remaining(
     stock: &BTreeMap<i64, (Decimal, Decimal)>,
     billed: &BTreeMap<i64, Decimal>,
 ) -> Result<Vec<Decimal>> {
-    let complete = data
-        .parts
-        .iter()
-        .map(|p| {
-            let gross = stock.get(&p.slot).map_or(Decimal::ZERO, |q| q.0);
-            gross
-                .checked_div(p.qty)
-                .map(|n| n.floor())
-                .ok_or_else(overflow)
-        })
-        .collect::<Result<Vec<_>>>()?
-        .into_iter()
-        .min()
-        .unwrap_or_default();
-    let packs = if policy == "delivery" {
-        complete
-    } else {
-        ordered
-    };
+    let mut packs = if policy == "delivery" { Decimal::MAX } else { ordered };
+    let whole = data.returns == "whole";
+    let mut returned_sets = Decimal::MAX;
+    for p in &data.parts {
+        let (sent, returned) = stock.get(&p.slot).copied().unwrap_or_default();
+        let sets = |units: Decimal| units.checked_div(p.qty).map(|q| q.floor()).ok_or_else(overflow);
+        if policy == "delivery" {
+            packs = packs.min(sets(sent)?);
+        }
+        if whole {
+            returned_sets = returned_sets.min(sets(returned)?);
+        }
+    }
+    // A whole-package return may span several shipments. Credit only complete sets.
+    if whole {
+        packs = packs.checked_sub(returned_sets).ok_or_else(overflow)?;
+    }
     data.parts
         .iter()
         .map(|p| {
-            let returned = stock.get(&p.slot).map_or(Decimal::ZERO, |q| q.1);
+            let returned = if whole {
+                Decimal::ZERO
+            } else {
+                stock.get(&p.slot).map_or(Decimal::ZERO, |q| q.1)
+            };
             let target = (mul(packs, p.qty)? - returned).max(Decimal::ZERO);
             target
                 .checked_sub(billed.get(&p.slot).copied().unwrap_or_default())
@@ -685,6 +687,19 @@ mod tests {
             .unwrap(),
             [d(0), d(-1)]
         );
+    }
+    #[test]
+    fn a_split_package_is_credited_only_after_its_last_component_comes_back() {
+        let d = Decimal::from;
+        let mut demo = kit();
+        demo.returns = "whole".into();
+        let billed = BTreeMap::from([(1,d(1)),(2,d(2))]);
+        for policy in ["order","delivery"] {
+            let mut stock = BTreeMap::from([(1,(d(1),d(1))),(2,(d(2),d(1)))]);
+            assert_eq!(remaining(policy,d(1),&demo,&stock,&billed).unwrap(), [d(0),d(0)]);
+            stock.insert(2,(d(2),d(2)));
+            assert_eq!(remaining(policy,d(1),&demo,&stock,&billed).unwrap(), [d(-1),d(-2)]);
+        }
     }
     #[test]
     fn installments_and_refunds_preserve_the_last_cent() {

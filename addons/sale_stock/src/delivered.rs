@@ -58,7 +58,7 @@ fn slots_cte() -> Result<String> {
              FROM sources s JOIN stock_move m ON (m.id=s.move OR m.backorder_root_move_id=s.move)
                  AND m.company_id=s.company_id AND m.product_id=s.product_id
          ), actual AS (
-             SELECT s.id,s.move,s.target_factor AS dest_factor,m.uom_factor AS source_factor,
+             SELECT s.id,s.move,s.transfer,m.id=s.shipment AS shipped,s.target_factor AS dest_factor,m.uom_factor AS source_factor,
                     part.qty,m.product_unit_digits AS digits,m.uom_id=s.unit AS same_unit,part.sign
              FROM shipments s
              JOIN stock_move m ON (m.id=s.shipment OR m.origin_returned_move_id=s.shipment)
@@ -77,12 +77,14 @@ fn slots_cte() -> Result<String> {
              WHERE (m.id=s.shipment AND src.usage='internal' AND dst.usage='customer')
                 OR (m.origin_returned_move_id=s.shipment AND p.return_id=s.transfer
                     AND src.usage='customer' AND dst.usage='internal')
+         ), units AS (
+            SELECT id,move,transfer,shipped,sign,CASE WHEN same_unit THEN qty ELSE {convert} END AS qty FROM actual
          ), fulfilled AS (
             SELECT s.id,s.move,s.product_id,s.bundle_slot,s.per,
-            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=1),0) AS gross,
-            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=-1),0) AS returned,
-            COALESCE(SUM(CASE WHEN a.same_unit THEN a.qty ELSE {convert} END) FILTER(WHERE a.sign=0),0) AS planned
-            FROM sources s LEFT JOIN actual a ON a.move=s.move GROUP BY s.id,s.move,s.product_id,s.bundle_slot,s.per
+            COALESCE(SUM(a.qty) FILTER(WHERE a.sign=1),0) AS gross,
+            COALESCE(SUM(a.qty) FILTER(WHERE a.sign=-1),0) AS returned,
+            COALESCE(SUM(a.qty) FILTER(WHERE a.sign=0),0) AS planned
+            FROM sources s LEFT JOIN units a ON a.move=s.move GROUP BY s.id,s.move,s.product_id,s.bundle_slot,s.per
          )"
     ))
 }
@@ -295,11 +297,21 @@ pub(super) async fn refresh(tx: &mut Transaction, lines: &Records) -> Result<()>
         "UPDATE sale_order_line SET write_date=write_date WHERE id=ANY($1) AND bundle_snapshot IS NOT NULL",
         &[&ids],
     ).await?;
+    // Each return references just one shipment. Components sent separately can
+    // come back separately, even when a backorder split a single package.
     let check = format!(
-        "{} SELECT f.id FROM fulfilled f JOIN sale_order_line l ON l.id=f.id
-        WHERE l.bundle_snapshot->>'returns'='whole'
-        GROUP BY f.id HAVING MIN(f.returned/f.per) <> MAX(f.returned/f.per)
-        OR bool_or(MOD(f.returned,f.per) <> 0 OR (f.bundle_slot IS NULL AND MOD(f.gross,1)<>0)) LIMIT 1",
+        "{}, sent AS (
+            SELECT s.id,u.transfer,s.move,s.bundle_slot,s.per,
+                   SUM(ABS(u.qty)) FILTER (WHERE u.shipped) AS issued,
+                   COALESCE(SUM(u.qty) FILTER (WHERE NOT u.shipped),0) AS returned
+              FROM units u JOIN sources s ON s.move=u.move JOIN sale_order_line l ON l.id=s.id
+             WHERE l.bundle_snapshot->>'returns'='whole' AND u.sign<>0
+             GROUP BY s.id,u.transfer,s.move,s.bundle_slot,s.per
+        )
+        SELECT id FROM sent WHERE issued>0 GROUP BY id,transfer
+        HAVING bool_or(bundle_slot IS NULL AND (MOD(issued,1)<>0 OR MOD(returned,1)<>0))
+          OR (NOT bool_and(issued=returned) AND
+              (MIN(returned/per)<>MAX(returned/per) OR bool_or(MOD(returned,per)<>0))) LIMIT 1",
         slots_cte()?
     );
     if !tx.query(&check, &[&ids]).await?.is_empty() {
