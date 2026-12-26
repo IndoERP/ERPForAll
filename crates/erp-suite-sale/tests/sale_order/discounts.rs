@@ -338,3 +338,73 @@ fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
         tx.rollback().await.unwrap();
     });
 }
+
+#[test]
+fn a_quotation_in_another_currency_converts_its_discounts_and_options() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = orm.begin(SUPERUSER_ID).await.unwrap();
+        let world = world(&mut tx).await;
+        billing(&mut tx, &world).await;
+        let (home, _, abroad) = foreign_pricelist(&mut tx, &world).await;
+        let local = create(
+            &mut tx,
+            "product.pricelist",
+            RawVals::new()
+                .set_cell("name", Cell::Str("Local".into()))
+                .set_cell("currency_id", Cell::Id(home)),
+        )
+        .await
+        .ids()[0];
+        let desk = super::prices::product(&mut tx, "Desk", "100", &[]).await;
+        let order = new_order(&mut tx, &world).await;
+        line(&mut tx, &order, 1, "100", &[], of(desk)).await;
+        discount(&mut tx, &order, "amount", "20").await;
+        let reduction = reductions(&mut tx, &order).await.remove(0);
+        let option = create(
+            &mut tx,
+            "sale.order.option",
+            of(desk)
+                .set_cell("order_id", Cell::Id(order.ids()[0]))
+                .set_cell("price_unit", Cell::Decimal(dec("50"))),
+        )
+        .await;
+        let to = |pricelist: i64| RawVals::new().set_cell("pricelist_id", Cell::Id(pricelist));
+        for (pricelist, discount, extra, total) in
+            [(abroad, "-18", "45", "72"), (local, "-20", "50", "80")]
+        {
+            write(&mut tx, &order, to(pricelist)).await.unwrap();
+            assert_eq!(
+                amount(&mut tx, &reduction, "price_unit").await,
+                dec(discount)
+            );
+            assert_eq!(amount(&mut tx, &option, "price_unit").await, dec(extra));
+            assert_eq!(amount(&mut tx, &order, "amount_total").await, dec(total));
+        }
+        // a price given with the change is already in the new currency
+        write(
+            &mut tx,
+            &order,
+            to(abroad).set_commands(
+                "order_line",
+                [Command::update(
+                    id(reduction.ids()[0]),
+                    RawVals::new().set_cell("price_unit", Cell::Decimal(dec("-5"))),
+                )],
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(amount(&mut tx, &order, "amount_total").await, dec("85"));
+        // and a line removed with it stays away
+        write(
+            &mut tx,
+            &order,
+            to(local).set_commands("order_line", [Command::delete(id(reduction.ids()[0]))]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(amount(&mut tx, &order, "amount_total").await, dec("100"));
+        tx.rollback().await.unwrap();
+    });
+}

@@ -205,16 +205,14 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
   `technical_price_unit` sent with it (the line form sends its untouched default price 0 with the
   hidden technical price 0), takes the pricelist price (`ProductPricelist::get_product_price` at the
   order date), else the product's `lst_price` converted from the company currency, in the line's
-  unit and rounded to "Product Price". A pricelist in another currency than the company's prices only
-  through a fixed-price rule (`ProductPricelist::get_product_rule`); any other price would need a
-  conversion inside the pricelist, which is not built, and is refused by name (a typed price is
-  accepted). The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
+  unit and rounded to "Product Price". Amounts in another currency are converted at the rate of the
+  order date. The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
   the technical price sent with it, so it counts as set by hand. A later change of product, unit or
   quantity prices the line again unless the same write gives a price, its price differs from
   `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. A
-  pricelist change within one currency keeps hand-set prices and prices the other lines again; on
-  a quotation with lines, a pricelist in another currency is refused by name (there is no
-  update-prices operation yet). The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
+  pricelist change within one currency keeps hand-set prices and prices the other lines again; a
+  pricelist in another currency prices every product line again and converts the prices of lines
+  without product and of optional products not yet added. The rule's minimum quantity is read in the product's unit, the line's quantity rounded at the Product Unit precision.
 - **The form.** A new quotation starts with the active company (`default_get`) and a new line does
   not need a typed description: it takes the product's (an empty or null description counts as not
   typed). A new line created without `tax_ids` takes the product's taxes; a given set, the empty one

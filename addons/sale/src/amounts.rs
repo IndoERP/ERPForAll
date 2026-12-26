@@ -506,6 +506,80 @@ pub(crate) async fn reprice(
     Ok(())
 }
 
+/// The amounts of `orders` that no price list gives, as (record, order, price): the lines without
+/// product, such as discounts and coupons, and the optional products not added yet.
+pub(crate) async fn unlisted_prices(
+    tx: &mut Transaction,
+    lines: &Records,
+    orders: &BTreeSet<i64>,
+) -> Result<Vec<(Records, i64, Decimal)>> {
+    let kinds = lines.cells(tx, "display_type").await?;
+    let products = lines.cells(tx, "product_id").await?;
+    let advances = lines.cells(tx, "is_downpayment").await?;
+    let unlisted = lines
+        .ids()
+        .into_iter()
+        .zip(kinds.iter().zip(&products).zip(&advances))
+        .filter(|(_, ((kind, product), advance))| {
+            kind.is_null() && product.is_null() && **advance != Cell::Bool(true)
+        })
+        .map(|(id, _)| id);
+    let options = lines
+        .env()
+        .records("sale.order.option")?
+        .search(
+            tx,
+            &Domain::and([
+                Domain::condition(
+                    "order_id",
+                    Operator::In,
+                    orders.iter().copied().collect::<Vec<_>>(),
+                )?,
+                Domain::condition("is_present", Operator::Eq, false)?,
+            ]),
+        )
+        .await?;
+    let mut out = Vec::new();
+    for records in [lines.browse(unlisted)?, options] {
+        let owners = records.cells(tx, "order_id").await?;
+        let prices = records.cells(tx, "price_unit").await?;
+        for (record, (owner, price)) in records.iter().zip(owners.iter().zip(&prices)) {
+            if let Some(order) = id_of(owner, "order_id")? {
+                out.push((record, order, number(price, "price_unit")?));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Converts [`unlisted_prices`] of the orders that left the currency in `from`, except where the
+/// same change removed the record or gave it a new price.
+pub(crate) async fn convert_unlisted(
+    tx: &mut Transaction,
+    env: &Env,
+    prices: Vec<(Records, i64, Decimal)>,
+    from: &BTreeMap<i64, i64>,
+) -> Result<()> {
+    let heads = heads(tx, env, &from.keys().copied().collect()).await?;
+    for (record, order, price) in prices {
+        let (Some(head), Some(from)) = (heads.get(&order), from.get(&order)) else {
+            continue;
+        };
+        if record.exists(tx).await?.is_empty()
+            || number(&record.cell(tx, "price_unit").await?, "price_unit")? != price
+        {
+            continue;
+        }
+        let price = Cell::Decimal(head.in_currency(tx, env, price, *from).await?);
+        let mut vals = RawVals::new().set_cell("price_unit", price.clone());
+        if record.spec().name == "sale.order.line" {
+            vals.insert("technical_price_unit".into(), price);
+        }
+        record.write_base(tx, vals).await?;
+    }
+    Ok(())
+}
+
 /// The taxes of `ids` as the tax computation takes them; a group of taxes and a reverse-charge tax
 /// are refused by name.
 pub(crate) async fn load_taxes(

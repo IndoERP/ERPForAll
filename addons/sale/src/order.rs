@@ -1307,7 +1307,8 @@ impl SaleOrder {
             .any(|field| written.contains(field));
         let ids: BTreeSet<i64> = records.ids().into_iter().collect();
         // Capture prior currencies and hand-set prices before writing the new pricelist:
-        // a same-currency pricelist change preserves hand-set prices; a currency change reprices all.
+        // a same-currency pricelist change preserves hand-set prices; a currency change reprices all
+        // and converts the amounts no price list gives.
         let pricelist_change = if written.contains("pricelist_id") {
             let prior_currencies: BTreeMap<i64, Option<RecId>> = records
                 .ids()
@@ -1331,7 +1332,8 @@ impl SaleOrder {
                 )
                 .await?;
             let manual = crate::amounts::manual_prices(tx, &lines).await?;
-            Some((prior_currencies, lines, manual))
+            let unlisted = crate::amounts::unlisted_prices(tx, &lines, &ids).await?;
+            Some((prior_currencies, lines, manual, unlisted))
         } else {
             None
         };
@@ -1340,7 +1342,7 @@ impl SaleOrder {
                 .iter()
                 .any(|f| written.contains(*f));
         sup.call(tx, records, (vals,)).await?;
-        if let Some((prior_currencies, lines, mut manual)) = pricelist_change {
+        if let Some((prior_currencies, lines, mut manual, unlisted)) = pricelist_change {
             let new_currencies: BTreeMap<i64, Option<RecId>> = records
                 .ids()
                 .into_iter()
@@ -1350,20 +1352,22 @@ impl SaleOrder {
                         .await?,
                 )
                 .collect();
-            let currency_changed: BTreeSet<i64> = prior_currencies
+            let currency_changed: BTreeMap<i64, i64> = prior_currencies
                 .into_iter()
                 .filter(|(oid, old_cur)| new_currencies.get(oid) != Some(old_cur))
-                .map(|(oid, _)| oid)
+                .filter_map(|(oid, old_cur)| Some((oid, old_cur?.get())))
                 .collect();
             if !currency_changed.is_empty() {
                 let line_orders = lines.cells(tx, "order_id").await?;
                 for (lid, order_cell) in lines.ids().into_iter().zip(line_orders) {
                     if let Cell::Id(oid) = order_cell
-                        && currency_changed.contains(&oid)
+                        && currency_changed.contains_key(&oid)
                     {
                         manual.remove(&lid);
                     }
                 }
+                crate::amounts::convert_unlisted(tx, this.env(), unlisted, &currency_changed)
+                    .await?;
             }
             crate::amounts::reprice(tx, this.env(), &lines, &manual, true, false).await?;
             crate::bundle::update(tx, &lines).await?;
