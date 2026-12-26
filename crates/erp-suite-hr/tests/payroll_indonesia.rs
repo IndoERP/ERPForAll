@@ -232,12 +232,12 @@ async fn check() {
     // Ten approved frozen monthly statements plus one live November statement enter December.
     // June is imported late, after December was computed.
     let mut example_archive = None;
-    let source_slip = |month: u32, state: &str| {
+    let source_slip = |month: u32| {
         named("Source slip", company)
             .set_cell("source_employee_id", Cell::Id(reference))
             .set_cell("source_system", Cell::Str("synthetic".into()))
-            .set_cell("source_key", Cell::Str(format!("{month}-{state}").into()))
-            .set_cell("state", Cell::Str(state.into()))
+            .set_cell("source_key", Cell::Str(month.to_string().into()))
+            .set_cell("state", Cell::Str("done".into()))
             .set_cell("employee_id", Cell::Id(employee))
             .set_cell("evidence", Cell::Str("{}".into()))
             .set_cell("date_from", day(month, 1))
@@ -247,12 +247,7 @@ async fn check() {
             .set_cell("tax_withheld", Cell::Decimal(Decimal::from(200_000)))
     };
     for month in (1..=10).filter(|month| *month != 6) {
-        let frozen = create(
-            &mut tx,
-            "hr.payroll.history.slip",
-            source_slip(month, "done"),
-        )
-        .await;
+        let frozen = create(&mut tx, "hr.payroll.history.slip", source_slip(month)).await;
         if month == 1 {
             example_archive = Some(frozen.int().unwrap());
         }
@@ -310,7 +305,7 @@ async fn check() {
                 slip.cell(&mut tx, "net_amount").await.unwrap(),
                 Cell::Decimal(Decimal::from(9_300_000))
             );
-            create(&mut tx, "hr.payroll.history.slip", source_slip(6, "done")).await;
+            create(&mut tx, "hr.payroll.history.slip", source_slip(6)).await;
             let e = tx
                 .savepoint(async |tx| batch.call::<_, ()>(tx, "action_approve", ()).await)
                 .await
