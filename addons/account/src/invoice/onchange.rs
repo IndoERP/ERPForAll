@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_addon_base::money::{RoundingTable, convert};
+use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
+use erp_addon_product::pricelist::convert_price;
 use erp_sdk::Command;
+use erp_sdk::money::Increment;
 use erp_sdk::prelude::*;
 
 use super::sync::{compute_line, distribute, load_taxes};
@@ -292,16 +294,21 @@ impl AccountMoveLine {
                 Some(d) => d,
                 None => erp_addon_base::company_calendar::business_date(tx, head.company).await?,
             };
-            price = convert(
+            // a unit price keeps the digits of "Product Price"; the amounts round to the currency
+            let digits =
+                erp_addon_base::decimal_precision::precision_get(&company_env, tx, "Product Price")
+                    .await?;
+            let converted = convert_price(
                 &company_env,
                 tx,
                 price,
-                rec(head.company_currency)?,
-                rec(head.currency)?,
-                rec(head.company)?,
+                head.company_currency,
+                head.currency,
+                head.company,
                 at,
             )
             .await?;
+            price = Increment::from_places(digits)?.quantize(converted, CURRENCY_ROUNDING_MODE)?;
         }
         assign.insert("price_unit".into(), Cell::Decimal(price));
         let partner = if entry.is_empty() {

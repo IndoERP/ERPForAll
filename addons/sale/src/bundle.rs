@@ -3,7 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_addon_base::money::convert;
+use erp_addon_base::money::CURRENCY_ROUNDING_MODE;
+use erp_addon_product::pricelist::convert_price;
 use erp_sdk::prelude::*;
 use erp_sdk::serde_json;
 use serde::{Deserialize, Serialize};
@@ -150,6 +151,7 @@ async fn quote(
     } else {
         Decimal::ZERO
     };
+    let precision = amounts::price_increment(tx, &env).await?;
     let mut parts = Vec::new();
     let mut seen = BTreeSet::new();
     for slot in def.slots {
@@ -164,19 +166,17 @@ async fn quote(
         let unit_price =
             amounts::price_of(tx, &env, head, pid, mul(slot.qty, count)?, slot.uom_id).await?;
         let exchange = async |tx: &mut Transaction, amount: Decimal| -> Result<Decimal> {
-            if currency == head.currency || amount.is_zero() {
-                return Ok(amount);
-            }
-            convert(
+            let amount = convert_price(
                 &env,
                 tx,
                 amount,
-                RecId::from_real(currency).ok_or_else(|| invalid("currency"))?,
-                RecId::from_real(head.currency).ok_or_else(|| invalid("currency"))?,
-                RecId::from_real(head.company).ok_or_else(|| invalid("company"))?,
+                currency,
+                head.currency,
+                head.company,
                 amounts::order_day(&env, head.date_order)?,
             )
-            .await
+            .await?;
+            Ok(precision.quantize(amount, CURRENCY_ROUNDING_MODE)?)
         };
         let extra = exchange(tx, opt.extra).await?;
         let weight = if opt.weight > Decimal::ZERO {
@@ -230,7 +230,7 @@ async fn quote(
             )?,
             parts,
         },
-        price,
+        precision.quantize(price, CURRENCY_ROUNDING_MODE)?,
     ))
 }
 

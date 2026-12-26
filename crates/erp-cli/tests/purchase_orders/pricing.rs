@@ -876,8 +876,8 @@ fn a_converted_price_keeps_the_decimals_of_product_price() {
         let mut tx = w.orm.begin(SUPERUSER_ID).await.unwrap();
         let tx = &mut tx;
         let mut foreign = Vec::new();
-        // 16,000 of the company currency buy one euro; one buys 160 pounds
-        for (name, rate) in [("EUR", "0.0000625"), ("GBP", "160")] {
+        // 16,000 of the company currency buy one euro; one buys 160 pounds, or 1.168 dinars
+        for (name, rate) in [("EUR", "0.0000625"), ("GBP", "160"), ("KWD", "1.168")] {
             let currency = xmlid(tx, "base", name).await;
             tx.env()
                 .records("res.currency")
@@ -942,6 +942,21 @@ fn a_converted_price_keeps_the_decimals_of_product_price() {
         let po = order(tx, &[w.main], in_currency(foreign[1], washer, "12")).await;
         let line = lines_of(tx, &[w.main], &po).await.remove(0);
         assert_eq!(num(tx, &line, "price_unit").await, dec("66.67"));
+
+        // a currency with three decimals: its price has the digits a unit price may have
+        let washer = made(
+            tx,
+            w.main,
+            "product.product",
+            RawVals::new()
+                .set_cell("name", text("Washer"))
+                .set_cell("standard_price", decimal("1"))
+                .set_cell("uom_id", Cell::Id(w.k.unit)),
+        )
+        .await;
+        let po = order(tx, &[w.main], in_currency(foreign[2], washer, "3")).await;
+        let line = lines_of(tx, &[w.main], &po).await.remove(0);
+        assert_eq!(priced(tx, &line).await, p("1.17", "0", "3.51"));
 
         tx.execute(
             "UPDATE decimal_precision SET digits=4 WHERE name='Product Price'",

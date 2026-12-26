@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use erp_addon_account::tax::compute::{self, AmountType, BaseLine, TaxDef, TaxKind};
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable, convert};
 use erp_addon_product::ProductPricelist;
+use erp_addon_product::pricelist::convert_price;
 use erp_addon_uom::conversion::price_exact;
 use erp_addon_uom::models::load_unit;
 use erp_sdk::Command;
@@ -134,14 +135,44 @@ pub(crate) struct Head {
 }
 
 impl Head {
-    /// `amount` of the currency `from` in the order currency, at the rate of the order day.
-    pub(crate) async fn in_currency(
+    /// A unit price of the currency `from` in the order currency, at the rate of the order day and
+    /// not rounded yet: [`price_increment`] rounds it, once and in the unit of its line.
+    async fn unit_price(
+        &self,
+        tx: &mut Transaction,
+        env: &Env,
+        price: Decimal,
+        from: i64,
+    ) -> Result<Decimal> {
+        convert_price(
+            &env.with_company(self.company)?,
+            tx,
+            price,
+            from,
+            self.currency,
+            self.company,
+            order_day(env, self.date_order)?,
+        )
+        .await
+    }
+
+    async fn company_currency(&self, tx: &mut Transaction, env: &Env) -> Result<i64> {
+        let company = env
+            .with_company(self.company)?
+            .records("res.company")?
+            .browse([self.company])?;
+        id_of(&company.cell(tx, "currency_id").await?, "currency_id")?
+            .ok_or_else(|| Error::invariant(format!("company {} has no currency", self.company)))
+    }
+
+    /// `amount` of the company currency in the order currency, at the rate of the order day.
+    pub(crate) async fn company_amount(
         &self,
         tx: &mut Transaction,
         env: &Env,
         amount: Decimal,
-        from: i64,
     ) -> Result<Decimal> {
+        let from = self.company_currency(tx, env).await?;
         if from == self.currency || amount.is_zero() {
             return Ok(amount);
         }
@@ -156,22 +187,12 @@ impl Head {
         )
         .await
     }
+}
 
-    /// `amount` of the company currency in the order currency.
-    pub(crate) async fn company_amount(
-        &self,
-        tx: &mut Transaction,
-        env: &Env,
-        amount: Decimal,
-    ) -> Result<Decimal> {
-        let company = env
-            .with_company(self.company)?
-            .records("res.company")?
-            .browse([self.company])?;
-        let currency = id_of(&company.cell(tx, "currency_id").await?, "currency_id")?
-            .ok_or_else(|| Error::invariant(format!("company {} has no currency", self.company)))?;
-        self.in_currency(tx, env, amount, currency).await
-    }
+/// The step unit prices are rounded to ("Product Price").
+pub(crate) async fn price_increment(tx: &mut Transaction, env: &Env) -> Result<Increment> {
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Price").await?;
+    Ok(Increment::from_places(digits)?)
 }
 
 /// The heads of `ids`, read as the caller (who reads the orders of the lines they change).
@@ -233,7 +254,8 @@ pub(crate) async fn heads(
 
 /// The unit price of `product` in `unit` for `quantity` on an order with `head`: the pricelist's
 /// price (converted to the pricelist currency using the company exchange rate on the order day
-/// when needed), else the product's sales price converted from the company currency.
+/// when needed), else the product's sales price converted from the company currency. It is rounded
+/// once, in `unit`: a rounded price per piece would multiply its error by the pieces in a box.
 pub(crate) async fn price_of(
     tx: &mut Transaction,
     env: &Env,
@@ -259,14 +281,14 @@ pub(crate) async fn price_of(
         &Increment::from_places(unit_digits)?,
         RoundingMode::AwayFromZero,
     )?;
-    let price = match head.pricelist {
+    let (price, currency) = match head.pricelist {
         Some(pricelist) => {
             let pl_rec = company_env
                 .records("product.pricelist")?
                 .browse([pricelist])?;
             let pl_currency = id_of(&pl_rec.cell(tx, "currency_id").await?, "currency_id")?;
             let set = RecordSet::<ProductPricelist>::try_from(pl_rec)?;
-            let raw = ProductPricelist::get_product_price(
+            let price = ProductPricelist::get_product_price(
                 &set,
                 tx,
                 product,
@@ -274,19 +296,15 @@ pub(crate) async fn price_of(
                 Some(head.date_order),
             )
             .await?;
-            match pl_currency {
-                Some(currency) => head.in_currency(tx, env, raw, currency).await?,
-                None => raw,
-            }
+            (price, pl_currency.unwrap_or(head.currency))
         }
-        None => {
-            let list = number(&record.cell(tx, "lst_price").await?, "lst_price")?;
-            head.company_amount(tx, env, list).await?
-        }
+        None => (
+            number(&record.cell(tx, "lst_price").await?, "lst_price")?,
+            head.company_currency(tx, env).await?,
+        ),
     };
-    let digits =
-        erp_addon_base::decimal_precision::precision_get(&company_env, tx, "Product Price").await?;
-    let precision = Increment::from_places(digits)?;
+    let price = head.unit_price(tx, env, price, currency).await?;
+    let precision = price_increment(tx, &company_env).await?;
     Ok(price_exact(&source, &target, price)?.quantize(&precision, CURRENCY_ROUNDING_MODE)?)
 }
 
@@ -561,6 +579,7 @@ pub(crate) async fn convert_unlisted(
     from: &BTreeMap<i64, i64>,
 ) -> Result<()> {
     let heads = heads(tx, env, &from.keys().copied().collect()).await?;
+    let precision = price_increment(tx, env).await?;
     for (record, order, price) in prices {
         let (Some(head), Some(from)) = (heads.get(&order), from.get(&order)) else {
             continue;
@@ -570,7 +589,8 @@ pub(crate) async fn convert_unlisted(
         {
             continue;
         }
-        let price = Cell::Decimal(head.in_currency(tx, env, price, *from).await?);
+        let price = head.unit_price(tx, env, price, *from).await?;
+        let price = Cell::Decimal(precision.quantize(price, CURRENCY_ROUNDING_MODE)?);
         let mut vals = RawVals::new().set_cell("price_unit", price.clone());
         if record.spec().name == "sale.order.line" {
             vals.insert("technical_price_unit".into(), price);
@@ -607,7 +627,10 @@ async fn preview_unlisted(tx: &mut Transaction, line: &Records, head: &Head) -> 
     let Some(from) = id_of(&order.cell(tx, "currency_id").await?, "currency_id")? else {
         return Ok(());
     };
-    let price = head.in_currency(tx, line.env(), price, from).await?;
+    let price = head.unit_price(tx, line.env(), price, from).await?;
+    let price = price_increment(tx, line.env())
+        .await?
+        .quantize(price, CURRENCY_ROUNDING_MODE)?;
     if price != shown {
         line.write_base(
             tx,

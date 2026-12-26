@@ -210,9 +210,9 @@ company, editable), and `amount_untaxed`, `amount_tax`, `amount_total`.
 - **Price.** A new product line without `price_unit`, or with a `price_unit` equal to the
   `technical_price_unit` sent with it (the line form sends its untouched default price 0 with the
   hidden technical price 0), takes the pricelist price (`ProductPricelist::get_product_price` at the
-  order date), else the product's `lst_price` converted from the company currency, in the line's
-  unit and rounded to "Product Price". Amounts in another currency are converted at the rate of the
-  order date. The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
+  order date), else the product's `lst_price`. A price in another currency is converted at the rate
+  of the order date and rounded once, in the line's unit, to "Product Price", like the unit cost
+  (`purchase_price`). The price the line was priced at is kept in `technical_price_unit`; a typed price keeps
   the technical price sent with it, so it counts as set by hand. A later change of product, unit or
   quantity prices the line again unless the same write gives a price, its price differs from
   `technical_price_unit` (set by hand), it has an invoiced quantity, or it is a down payment. A

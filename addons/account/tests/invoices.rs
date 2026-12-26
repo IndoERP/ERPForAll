@@ -2045,6 +2045,55 @@ async fn live_onchange_computes_draft_invoice_line_and_header_totals_before_save
     );
     assert_eq!(lmap.get("price_total").unwrap(), Value::Decimal(d("230")));
 
+    // A currency with three decimals: 100 at 0.01168 is proposed with the digits of a unit price,
+    // which is what the line can store.
+    let foreign = foreign_currency(&mut tx, b.company, &[("2026-01-01", "0.01168")]).await;
+    env.records("res.currency")
+        .unwrap()
+        .browse([foreign])
+        .unwrap()
+        .write(
+            &mut tx,
+            RawVals::new().set_cell("rounding", Cell::Decimal(d("0.001"))),
+        )
+        .await
+        .unwrap();
+    let abroad = obj(vec![
+        ("id", Value::False),
+        ("move_type", Value::str("out_invoice")),
+        ("company_id", Value::Int(b.company)),
+        ("currency_id", Value::Int(foreign)),
+        ("journal_id", Value::Int(b.sale)),
+        ("partner_id", Value::Int(b.customer)),
+    ]);
+    let res = env
+        .records("account.move.line")
+        .unwrap()
+        .web_call(
+            &mut tx,
+            "onchange",
+            &obj(vec![
+                (
+                    "values",
+                    obj(vec![
+                        ("move_id", abroad),
+                        ("display_type", Value::str("product")),
+                        ("product_id", Value::Int(prod)),
+                        ("quantity", Value::Decimal(d("2"))),
+                    ]),
+                ),
+                ("field_names", Value::list([Value::str("product_id")])),
+                ("fields_spec", line_spec.clone()),
+            ]),
+        )
+        .await
+        .unwrap();
+    let lval = res.dict().unwrap().get("value").unwrap();
+    assert_eq!(
+        lval.dict().unwrap().get("price_unit").unwrap(),
+        Value::Decimal(d("1.17"))
+    );
+
     // Selecting a product uses its company-scoped posting account on a virtual bill.
     let product_expense = account(&mut tx, b.company, "529072", "expense_direct_cost").await;
     env.records("product.template")

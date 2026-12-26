@@ -282,6 +282,7 @@ over template attribute lines (`product.template.attribute.line` and `product.te
    - `markup`: Evaluates to `base_price * (1 + markup / 100)`. The percentage is entered as `price_markup` and stored as the negative `price_discount`.
 3. **Rounding & Margins**: Surcharges (`price_surcharge`), rounding (`price_round` with half-up / `MidpointAwayFromZero` strategy), and clamping between `price_min_margin` and `price_max_margin` (`SPEC-PRODUCT-073`..`076`).
 4. **Recursion protection**: Chained pricelists (`base = 'pricelist'`) detect circular references and fail loudly.
+5. **Currencies**: `get_product_price` converts at the rate of the date and does not round. The caller rounds once, in the unit the price is quoted in, to "Product Price": a price rounded per piece would multiply its error by the pieces in a box. `convert_price` is the same conversion for other addons; `_unit_price_at` returns a rounded price per unit.
 
 <a id="barcode-engine"></a>
 ## Barcode uniqueness engine
