@@ -152,12 +152,6 @@ const MODULES: &[(&str, &str, &str, &str)] = &[
         "Invoicing",
         "purchase_three_way_match",
     ),
-    (
-        "purchase.module_stock_dropshipping",
-        "Direct supplier delivery",
-        "Logistics",
-        "stock_dropshipping",
-    ),
 ];
 
 fn module_toggles() -> Result<Vec<PanelItemDecl>> {
@@ -645,15 +639,6 @@ mod tests {
                     "Invoicing",
                     "Three-way bill matching",
                     "purchase_three_way_match",
-                    vec!["base.group_system".to_string()],
-                    None,
-                    200,
-                ),
-                (
-                    "purchase.module_stock_dropshipping",
-                    "Logistics",
-                    "Direct supplier delivery",
-                    "stock_dropshipping",
                     vec!["base.group_system".to_string()],
                     None,
                     200,

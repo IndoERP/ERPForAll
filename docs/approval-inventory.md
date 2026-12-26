@@ -175,7 +175,7 @@ The addon link opens the reviewed implementation or manifest. **Test** links ide
 | [stock_barcode](../addons/stock_barcode/src/transfer.rs) | Validate a scan session | Transfer session | Delegate final validation to Stock | Linked | [#296][296] | Source |
 | [stock_barcode](../addons/stock_barcode/src/count.rs) | Apply counts | Count session | Retain inventory count and quantity checks | Control | [#296][296] | Source |
 | [stock_delivery](../addons/stock_delivery/src/lib.rs) | Dispatch a shipment | Carrier contract | Use transfer and carrier checks | Control | [#296][296] | Source |
-| [stock_dropshipping](../addons/stock_dropshipping/src/picking_type.rs) | Drop ship an order | Direct delivery route | Keep source purchase and sales decisions | Linked | [#296][296] | Source |
+| [stock_dropshipping](../addons/stock_dropshipping/src/picking_type.rs) | Mark transfers from a vendor to a customer | Transfer locations | Display the mark. No order creates such a transfer | None | [#296][296] | Source |
 | [stock_fleet](../addons/stock_fleet/src/lib.rs) | Dispatch a batch | Vehicle capacity | Keep capacity and dispatch controls | Control | [#296][296] | Source |
 | [stock_sms](../addons/stock_sms/src/lib.rs) | Notify on transfer validation | Delivery notification | Follow transfer validation | Linked | [#296][296] | Source |
 | [stock_card](../addons/stock_card/src/provider.rs) | View stock movements | Stock card | Display movements | None | [#296][296] | [Test](../crates/erp-suite-stock/tests/stock_card.rs) |
