@@ -262,6 +262,9 @@ struct Existing {
     row: i64,
     budget_id: i64,
     open: Decimal,
+    /// The budget still takes this document: active, closed, or the next one that a year-end
+    /// carryforward prepared. Not once it was cancelled or reset to draft.
+    holds: bool,
 }
 
 async fn active_rows(
@@ -271,12 +274,16 @@ async fn active_rows(
 ) -> Result<BTreeMap<i64, Existing>> {
     let rows=match stage {
         Stage::Order => tx.query(
-            "SELECT id::int8,budget_line_id::int8,COALESCE(matched_budget_line_id,budget_line_id)::int8,open_amount
-             FROM account_budget_commitment WHERE company_id=$1 AND source_model=$2 AND source_id=$3 AND state IN ('open','partially_billed','closed')
-             ORDER BY id FOR UPDATE", &[&src.company_id,&src.source_model,&src.source_id]).await?,
+            "SELECT c.id::int8,c.budget_line_id::int8,COALESCE(c.matched_budget_line_id,c.budget_line_id)::int8,c.open_amount,
+                (b.state IN ('validate','done') OR (b.state<>'cancel' AND c.matched_budget_line_id<>c.budget_line_id)) IS TRUE
+             FROM account_budget_commitment c JOIN account_budget_line l ON l.id=c.budget_line_id JOIN account_budget b ON b.id=l.budget_id
+             WHERE c.company_id=$1 AND c.source_model=$2 AND c.source_id=$3 AND c.state IN ('open','partially_billed','closed')
+             ORDER BY c.id FOR UPDATE OF c", &[&src.company_id,&src.source_model,&src.source_id]).await?,
         Stage::Request => tx.query(
-            "SELECT id::int8,budget_line_id::int8,COALESCE(matched_budget_line_id,budget_line_id)::int8,open_amount
-             FROM account_budget_reservation WHERE company_id=$1 AND source_id=$2 ORDER BY id FOR UPDATE",
+            "SELECT r.id::int8,r.budget_line_id::int8,COALESCE(r.matched_budget_line_id,r.budget_line_id)::int8,r.open_amount,
+                (b.state IN ('validate','done') OR (b.state<>'cancel' AND r.matched_budget_line_id<>r.budget_line_id)) IS TRUE
+             FROM account_budget_reservation r JOIN account_budget_line l ON l.id=r.budget_line_id JOIN account_budget b ON b.id=l.budget_id
+             WHERE r.company_id=$1 AND r.source_id=$2 ORDER BY r.id FOR UPDATE OF r",
              &[&src.company_id,&src.source_id]).await?,
     };
     let mut existing = BTreeMap::new();
@@ -289,6 +296,7 @@ async fn active_rows(
                     row: r.try_get(0).map_err(db)?,
                     budget_id: r.try_get(1).map_err(db)?,
                     open: r.try_get(3).map_err(db)?,
+                    holds: r.try_get(4).map_err(db)?,
                 },
             )
             .is_some()
@@ -310,8 +318,9 @@ async fn moved_reservations(
     request_line: i64,
 ) -> Result<BTreeMap<i64, i64>> {
     tx.query(
-        "SELECT matched_budget_line_id::int8,budget_line_id::int8 FROM account_budget_reservation
-         WHERE company_id=$1 AND source_id=$2 AND matched_budget_line_id<>budget_line_id",
+        "SELECT r.matched_budget_line_id::int8,r.budget_line_id::int8 FROM account_budget_reservation r
+         JOIN account_budget_line l ON l.id=r.budget_line_id JOIN account_budget b ON b.id=l.budget_id
+         WHERE r.company_id=$1 AND r.source_id=$2 AND r.matched_budget_line_id<>r.budget_line_id AND b.state<>'cancel'",
         &[&company, &request_line],
     )
     .await?
@@ -484,9 +493,10 @@ async fn apply_exposure(
             let mut held: Vec<_> = old
                 .iter()
                 .filter(|(orig, prev)| {
-                    matches!(stage, Stage::Order)
-                        || !prev.open.is_zero()
-                        || prev.budget_id != **orig
+                    prev.holds
+                        && (matches!(stage, Stage::Order)
+                            || !prev.open.is_zero()
+                            || prev.budget_id != **orig)
                 })
                 .map(|(&orig, _)| orig)
                 .collect();
@@ -517,12 +527,16 @@ async fn apply_exposure(
                 let billed = m.basis.amount(billed, m.rounding)?;
                 let (_, open, _) = commitment_balance(ordered, billed, complete);
                 let prior = old.remove(&m.id);
-                let budget_id = prior.as_ref().map_or_else(
-                    || moved.get(&m.id).copied().unwrap_or(m.id),
-                    |p| p.budget_id,
-                );
-                *deltas.entry(budget_id).or_default() +=
-                    open - prior.as_ref().map_or(Decimal::ZERO, |p| p.open);
+                let budget_id = prior
+                    .as_ref()
+                    .filter(|p| p.holds)
+                    .map(|p| p.budget_id)
+                    .or_else(|| moved.get(&m.id).copied())
+                    .unwrap_or(m.id);
+                if let Some(p) = &prior {
+                    *deltas.entry(p.budget_id).or_default() -= p.open;
+                }
+                *deltas.entry(budget_id).or_default() += open;
                 changes.push(Change {
                     stage,
                     existing_id: prior.map(|p| p.row),
