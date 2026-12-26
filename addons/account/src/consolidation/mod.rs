@@ -514,7 +514,8 @@ impl AccountConsolidationGroup {
 
         let units = tx
             .query(
-                "SELECT company_id::int8, investment_account_id::int8 \
+                "SELECT company_id::int8, investment_account_id::int8, \
+                        COALESCE(is_parent, false) \
                  FROM account_consolidation_unit WHERE group_id = $1 ORDER BY id",
                 &[&gid],
             )
@@ -540,6 +541,7 @@ impl AccountConsolidationGroup {
         for urow in units {
             let company_id: i64 = urow.try_get(0).map_err(db)?;
             let inv_acc_id: Option<i64> = urow.try_get(1).map_err(db)?;
+            let is_parent: bool = urow.try_get(2).map_err(db)?;
 
             let accounts = tx
                 .query(
@@ -557,10 +559,18 @@ impl AccountConsolidationGroup {
                     &[&company_id],
                 )
                 .await?;
-            for arow in accounts {
-                let acc_id: i64 = arow.try_get(0).map_err(db)?;
-                let atype: String = arow.try_get(1).map_err(db)?;
-                if existing_pairs.contains(&(company_id, acc_id)) {
+            let accounts = accounts
+                .into_iter()
+                .map(|r| Ok((r.try_get(0).map_err(db)?, r.try_get(1).map_err(db)?)))
+                .collect::<Result<Vec<(i64, String)>>>()?;
+            // The type of several equity accounts does not tell share capital from earnings. The
+            // accountant maps them; executing a run asks for it.
+            let ambiguous_equity =
+                !is_parent && accounts.iter().filter(|(_, t)| t == "equity").count() > 1;
+            for (acc_id, atype) in accounts {
+                if existing_pairs.contains(&(company_id, acc_id))
+                    || (ambiguous_equity && atype == "equity")
+                {
                     continue;
                 }
                 let fs_code = if Some(acc_id) == inv_acc_id {

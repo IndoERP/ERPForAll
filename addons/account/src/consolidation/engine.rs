@@ -99,6 +99,29 @@ fn ensure_no_results(vals: &RawVals) -> Result<()> {
     Ok(())
 }
 
+/// The accounts as `company` names them, separated by commas.
+async fn account_names(
+    env: &Env,
+    tx: &mut Transaction,
+    company: i64,
+    accounts: impl IntoIterator<Item = i64>,
+) -> Result<String> {
+    let names = env
+        .with_company(company)?
+        .records("account.account")?
+        .browse(accounts)?
+        .cells(tx, "display_name")
+        .await?;
+    Ok(names
+        .iter()
+        .filter_map(|name| match name {
+            Cell::Str(name) => Some(name.as_ref()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(", "))
+}
+
 /// The intercompany differences of an executed run that exceed the tolerance, unless its posted
 /// adjustments against the variance item explain them. Each pair and kind counts by itself: a
 /// missing bill leaves a receivable and a revenue that cancel out on the variance item.
@@ -781,6 +804,8 @@ impl AccountConsolidationRun {
         let mut unit_translated_pnl = BTreeMap::<i64, Decimal>::new(); // signed: credit negative => profit is -sum
         let mut unit_equity_components = BTreeMap::<i64, BTreeMap<i64, Decimal>>::new(); // company_id -> (eq_fs_id -> signed sum)
         let mut unit_share_capital_group = BTreeMap::<i64, (i64, Decimal)>::new(); // (fs_id, credit magnitude > 0)
+        let mut unit_capital_accounts = BTreeMap::<i64, BTreeSet<i64>>::new();
+        let mut unmapped_equity: Vec<String> = Vec::new();
         // Tagged investments: (subsidiary, holder) -> (inv_fs_id, amount)
         let mut investments = BTreeMap::<(i64, i64), (i64, Decimal)>::new();
         // The parent's investment without a trading partner: (parent, inv_fs_id, amount)
@@ -948,6 +973,7 @@ impl AccountConsolidationRun {
 
             let mut unit_translated_sum = Decimal::ZERO;
             let mut prior_retained_local = Decimal::ZERO;
+            let mut equity_accounts = BTreeSet::<i64>::new();
 
             for row in rows {
                 let acc_id: i64 = row.try_get(0).map_err(db)?;
@@ -992,6 +1018,9 @@ impl AccountConsolidationRun {
                     default_fs_id()?
                 };
                 let mut fs_id = base_fs_id;
+                if atype == "equity" && !unit.is_parent {
+                    equity_accounts.insert(acc_id);
+                }
 
                 let explicit_has_role = explicit_id
                     .and_then(|id| fs_by_id.get(&id))
@@ -1081,6 +1110,10 @@ impl AccountConsolidationRun {
                             .entry(unit.company_id)
                             .or_insert((fs_id, Decimal::ZERO));
                         entry.1 += -grp_amt; // credit magnitude
+                        unit_capital_accounts
+                            .entry(unit.company_id)
+                            .or_default()
+                            .insert(acc_id);
                     }
                     if fs_item.ic_role == "investment_in_sub" {
                         match tp_co {
@@ -1147,6 +1180,20 @@ impl AccountConsolidationRun {
                 }
             }
 
+            // The account type does not tell share capital, which is eliminated, from earnings.
+            if equity_accounts.len() > 1 {
+                let unmapped: Vec<i64> = equity_accounts
+                    .into_iter()
+                    .filter(|account| !explicit_map.contains_key(&(unit.company_id, *account)))
+                    .collect();
+                if !unmapped.is_empty() {
+                    unmapped_equity.push(format!(
+                        "{} ({})",
+                        account_names(run.env(), tx, unit.company_id, unmapped).await?,
+                        unit.company_name
+                    ));
+                }
+            }
             // Prior-year P&L rolls into Retained Earnings at historical rate.
             if !prior_retained_local.is_zero() {
                 let scaled_prior = quantize_inc(prior_retained_local * scale_factor, local_inc)?;
@@ -1219,6 +1266,13 @@ impl AccountConsolidationRun {
                     )));
                 }
             }
+        }
+
+        if !unmapped_equity.is_empty() {
+            return Err(Error::user(format!(
+                "Share capital is eliminated against the investment and retained earnings are not, so companies with several equity accounts need a choice. On the Entity Account Mappings tab of the group, map each of these accounts to Share Capital or to Retained Earnings & Reserves: {}.",
+                unmapped_equity.join("; ")
+            )));
         }
 
         // =====================================================================
@@ -1438,6 +1492,15 @@ impl AccountConsolidationRun {
         // 2c. Investments vs subsidiary share capital + goodwill, per subsidiary so that goodwill of
         // one entity never nets against a bargain purchase of another. Associates are left alone.
         let mut notes: Vec<String> = Vec::new();
+        for (company, accounts) in &unit_capital_accounts {
+            if accounts.len() > 1 {
+                notes.push(format!(
+                    "Counted as share capital of {}: {}. Map accounts with earlier profits to Retained Earnings & Reserves on the Entity Account Mappings tab of the group.",
+                    company_name[company],
+                    account_names(run.env(), tx, *company, accounts.iter().copied()).await?
+                ));
+            }
+        }
         // The capital that the group's own investment stands for. A joint venture brings in no more
         // than the group's share of its capital.
         let own_capital = |unit: &UnitInfo| -> Result<Option<(i64, Decimal)>> {

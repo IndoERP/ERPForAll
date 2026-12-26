@@ -475,6 +475,72 @@ async fn changed_input_asks_for_a_new_execution_before_the_lock() {
 }
 
 #[tokio::test]
+async fn earnings_of_a_subsidiary_are_not_eliminated_as_share_capital() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let plant = member(&mut tx, "Plant", idr).await;
+    let earnings = make_account(&mut tx, plant.id, "Laba Ditahan", "3020", "equity").await;
+    let (debit, credit) = (holding.investment, holding.capital);
+    book(&mut tx, &holding, debit, credit, Some(&plant), "1200").await;
+    book(&mut tx, &plant, plant.cash, plant.capital, None, "1000").await;
+    book(&mut tx, &plant, plant.cash, earnings, None, "300").await;
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (group, run) = group_run(&mut tx, idr, units).await;
+    call(&mut tx, &group, "action_auto_map_units").await;
+    let message = refused(&mut tx, &run, "action_execute_run").await;
+    assert!(
+        message.contains("3010 Capital, 3020 Laba Ditahan (Plant)"),
+        "{message}"
+    );
+
+    for (account, code) in [(plant.capital, "3100"), (earnings, "3200")] {
+        let mapping = RawVals::new()
+            .set_cell("group_id", Cell::Id(group.ids()[0]))
+            .set_cell("company_id", Cell::Id(plant.id))
+            .set_cell("account_id", Cell::Id(account))
+            .set_cell(
+                "consolidation_account_id",
+                Cell::Id(fs_item(&mut tx, &group, code).await),
+            );
+        run.env()
+            .records("account.consolidation.account.map")
+            .unwrap()
+            .create(&mut tx, vec![mapping])
+            .await
+            .unwrap();
+    }
+    call(&mut tx, &run, "action_execute_run").await;
+    let expected = [
+        ("1550", "0"),
+        ("1600", "200"),
+        ("3100", "-1200"),
+        ("3200", "-300"),
+    ];
+    assert_items(&mut tx, &run, &expected).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+
+    // A mapping that an earlier release wrote by itself looks like a choice: the run says so.
+    let share_capital = fs_item(&mut tx, &group, "3100").await;
+    tx.execute(
+        "UPDATE account_consolidation_account_map SET consolidation_account_id = $1 \
+         WHERE account_id = $2",
+        &[&share_capital, &earnings],
+    )
+    .await
+    .unwrap();
+    call(&mut tx, &run, "action_execute_run").await;
+    let notes = text_of(&mut tx, &run, "review_notes").await;
+    assert!(
+        notes.contains("share capital of Plant: 3010 Capital, 3020 Laba Ditahan"),
+        "{notes}"
+    );
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
+
+#[tokio::test]
 async fn investments_are_eliminated_at_every_level_of_the_group() {
     let (h, idr) = start().await;
     let mut tx = h.begin().await.unwrap();
