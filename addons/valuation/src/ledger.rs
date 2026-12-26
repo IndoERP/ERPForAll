@@ -228,7 +228,9 @@ pub(crate) async fn post_adjustment(
             "Invalid cost adjustment quantity or event.",
         ));
     }
-    let snapshot = unit.balance(tx, date, &profile.method).await?;
+    let snapshot = unit
+        .balance(tx, (!opening).then_some(date), &profile.method)
+        .await?;
     let amount = balances_by_account(balances)?;
     if (event == "opening_import" && !balances.is_empty())
         || (event != "opening_import"
