@@ -5,7 +5,6 @@ use super::{Catalog, act, catalog, dec, installed, line_vals, order, run, text, 
 use erp_orm::{FieldAccessImpl, FieldOp, Operation, SUPERUSER_ID};
 use erp_sdk::prelude::*;
 use erp_sdk::{Decimal, ErrorKind};
-use erp_testkit::TestDb;
 
 #[test]
 fn actual_vendor_receipt_returns_only_its_own_completed_quantity() {
