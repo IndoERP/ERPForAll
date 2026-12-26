@@ -582,6 +582,16 @@ async fn run() {
             .collect::<Vec<_>>(),
         [5, 5, 1]
     );
+    // Responses grouped by survey show the average score.
+    let responses = tx.env().records("survey.input").unwrap();
+    let described = responses
+        .fields_get(&mut tx, Some(&["score"]), None)
+        .await
+        .unwrap();
+    assert_eq!(
+        described["score"].get("aggregator"),
+        Some(&Value::str("avg"))
+    );
     // A revision starts as a copy: the questions and the answer key, without links or responses.
     let copy = tx
         .env()

@@ -209,7 +209,7 @@ pub struct Input {
     pub invite_id: Option<RecId>,
     #[field(selection, selection = [("done", "Completed")], required, default = "done", readonly)]
     pub state: Option<Arc<str>>,
-    #[field(float, digits = 0, readonly, string = "Score (%)")]
+    #[field(float, digits = 0, readonly, aggregator = "avg", string = "Score (%)")]
     pub score: Decimal,
     #[field(boolean, readonly)]
     pub passed: bool,
