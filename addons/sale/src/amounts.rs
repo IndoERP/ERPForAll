@@ -19,7 +19,7 @@ use erp_addon_account::tax::compute::{self, AmountType, BaseLine, TaxDef, TaxKin
 use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable, convert};
 use erp_addon_product::ProductPricelist;
 use erp_addon_product::pricelist::convert_price;
-use erp_addon_uom::conversion::price_exact;
+use erp_addon_uom::conversion::{Unit, price_exact, quantity_rounded};
 use erp_addon_uom::models::load_unit;
 use erp_sdk::Command;
 use erp_sdk::money::{Increment, RoundingMode};
@@ -252,6 +252,31 @@ pub(crate) async fn heads(
     Ok(out)
 }
 
+/// `quantity` of `unit` in the product's own unit, rounded at the Product Unit precision as a
+/// quantity in another unit always is; with the product's unit and `unit`.
+pub(crate) async fn product_quantity(
+    tx: &mut Transaction,
+    env: &Env,
+    product: i64,
+    quantity: Decimal,
+    unit: i64,
+) -> Result<(Decimal, Unit, Unit)> {
+    let record = env.records("product.product")?.browse([product])?;
+    let own = id_of(&record.cell(tx, "uom_id").await?, "uom_id")?
+        .ok_or_else(|| Error::invariant(format!("product {product} has no unit")))?;
+    let own = load_unit(env, tx, own).await?;
+    let given = load_unit(env, tx, unit).await?;
+    let digits = erp_addon_base::decimal_precision::precision_get(env, tx, "Product Unit").await?;
+    let quantity = quantity_rounded(
+        &given,
+        &own,
+        quantity,
+        &Increment::from_places(digits)?,
+        RoundingMode::AwayFromZero,
+    )?;
+    Ok((quantity, own, given))
+}
+
 /// The unit price of `product` in `unit` for `quantity` on an order with `head`: the pricelist's
 /// price (converted to the pricelist currency using the company exchange rate on the order day
 /// when needed), else the product's sales price converted from the company currency. It is rounded
@@ -267,20 +292,8 @@ pub(crate) async fn price_of(
     let company_env = env.with_company(head.company)?;
     let record = company_env.records("product.product")?.browse([product])?;
     // a pricelist rule's minimum is in the product's unit: the line's quantity is converted first
-    let product_unit = id_of(&record.cell(tx, "uom_id").await?, "uom_id")?
-        .ok_or_else(|| Error::invariant(format!("product {product} has no unit")))?;
-    let source = load_unit(&company_env, tx, product_unit).await?;
-    let target = load_unit(&company_env, tx, unit).await?;
-    // rounded at the Product Unit precision, as a quantity in another unit always is
-    let unit_digits =
-        erp_addon_base::decimal_precision::precision_get(&company_env, tx, "Product Unit").await?;
-    let quantity = erp_addon_uom::conversion::quantity_rounded(
-        &target,
-        &source,
-        quantity,
-        &Increment::from_places(unit_digits)?,
-        RoundingMode::AwayFromZero,
-    )?;
+    let (quantity, source, target) =
+        product_quantity(tx, &company_env, product, quantity, unit).await?;
     let (price, currency) = match head.pricelist {
         Some(pricelist) => {
             let pl_rec = company_env

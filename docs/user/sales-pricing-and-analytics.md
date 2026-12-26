@@ -34,7 +34,8 @@ Commercial teams use **Pricelists**, **Discounts & Loyalty**, **Quotation Templa
 <a id="discounts-templates-teams"></a>
 ## Discounts & Loyalty, Quotation Templates, and Sales Teams
 
-* **Discounts & Loyalty** (**Sales → Products → Discounts & Loyalty**): Define promotional discounts, coupon codes, and loyalty rules that salespeople apply on quotations.
+* **Discounts & Loyalty** (**Sales → Products → Discounts & Loyalty**): Define promotions that salespeople apply on a quotation with **Coupon**. A program works through a promo code on one of its rules, through coupons made with **Generate Coupon**, or through cards whose points a Sales Administrator enters.
+  * **Minimum Quantity** counts the products on the order in their own unit: 2 dozens are 24 pieces. Services typed without a product and discount lines do not count. **Minimum Purchase** is compared with the untaxed amount.
   * A **Percent (%)** reward, like **Global Discount (%)** on a quotation, comes off the prices the customer sees and carries the taxes of the goods. With tax-included prices the amount taken off contains the tax too.
   * A **Fixed Amount on Order** and a **Minimum Purchase** are in the company currency and are converted at the order date when the quotation is in another currency. The fixed amount counts like the prices on the lines: tax included when they include it.
   * A discount or coupon is billed with the goods. When goods are invoiced on delivery, it goes on the first invoice that is large enough for it. After a return it stays billed while the goods and charges the customer keeps cost at least as much as the discount. Otherwise it comes back with the returned goods, which lowers the credit note.

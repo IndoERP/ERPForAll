@@ -683,6 +683,63 @@ fn a_coupon_in_company_currency_is_converted_for_a_foreign_order() {
     });
 }
 
+const DESK: &str = "100";
+
+/// A desk at a list price of 100, so that a new quantity keeps the price of its line.
+async fn desk(tx: &mut Transaction) -> i64 {
+    super::prices::product(tx, "Desk", DESK, &[]).await
+}
+
+#[test]
+fn a_minimum_quantity_counts_products_in_their_own_unit() {
+    run(async {
+        let (_db, orm) = cloned_sale().await;
+        let mut tx = audited(&orm).await;
+        let world = world(&mut tx).await;
+        admin(&mut tx).await;
+        let dozen = xmlid(&mut tx, "uom", "product_uom_dozen").await;
+        let desk = desk(&mut tx).await;
+        allow_packaging(&mut tx, desk, dozen).await;
+        promotion(&mut tx, "BULK", "percent", "5", "0").await;
+        let rules = tx.env().records("loyalty.rule").unwrap();
+        let rule = rules
+            .search(
+                &mut tx,
+                &erp_sdk::Domain::condition("code", erp_sdk::Operator::Eq, "BULK").unwrap(),
+            )
+            .await
+            .unwrap();
+        write(
+            &mut tx,
+            &rule,
+            RawVals::new().set_cell("minimum_qty", Cell::Decimal(dec("10"))),
+        )
+        .await
+        .unwrap();
+
+        for code in ["BULK", "CARD-BULK"] {
+            // nine desks and a discount line of quantity one are nine products
+            let few = new_order(&mut tx, &world).await;
+            line(&mut tx, &few, 9, DESK, &[], of(desk)).await;
+            discount(&mut tx, &few, "so_discount", "10").await;
+            refused(
+                redeem(&mut tx, &few, code).await,
+                ErrorKind::UserError,
+                "the products on this order come to 9.",
+            );
+            let dozens = new_order(&mut tx, &world).await;
+            let vals = of(desk).set_cell("product_uom_id", Cell::Id(dozen));
+            line(&mut tx, &dozens, 2, "1200", &[], vals).await;
+            redeem(&mut tx, &dozens, code).await.unwrap();
+            assert_eq!(
+                amount(&mut tx, &dozens, "amount_untaxed").await,
+                dec("2280")
+            );
+        }
+        tx.rollback().await.unwrap();
+    });
+}
+
 /// What the form of `order` shows after choosing `pricelist`: the new price of `line`, if it
 /// changes, and the total. `prices` are the unit and technical price the form had for the line.
 async fn preview(
