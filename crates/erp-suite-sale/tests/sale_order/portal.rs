@@ -39,13 +39,26 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         let uid = portal_user(&mut setup, &buyer, "Demo Buyer").await;
         let draft = new_order(&mut setup, &buyer).await;
         let unrelated = new_order(&mut setup, &other).await;
-        let quote = order(
-            &mut setup,
-            &buyer,
-            RawVals::new().set_cell("require_signature", Cell::Bool(true)),
-        )
-        .await;
         let service = lines::product(&mut setup, "Consultation", "service", "order").await;
+        let signed_offer = RawVals::new().set_cell("require_signature", Cell::Bool(true));
+        // the coupon takes more than its percentage of the goods
+        let stale = order(&mut setup, &buyer, signed_offer.clone()).await;
+        let goods = lines::product_line(&mut setup, &stale, service, 1).await;
+        let price = |value: i32| {
+            RawVals::new().set_cell(
+                "price_unit",
+                Cell::Decimal(erp_fields::Decimal::from(value)),
+            )
+        };
+        goods.write(&mut setup, price(100)).await.unwrap();
+        discounts::promotion(&mut setup, "TEN", "percent", "10", "0").await;
+        discounts::redeem(&mut setup, &stale, "TEN").await.unwrap();
+        goods.write(&mut setup, price(50)).await.unwrap();
+        act(&mut setup, &stale, "action_quotation_sent")
+            .await
+            .unwrap();
+        let stale = stale.int().unwrap();
+        let quote = order(&mut setup, &buyer, signed_offer).await;
         lines::product_line(&mut setup, &quote, service, 1).await;
         let seller = user(&mut setup, "seller", "group_sale_manager").await;
         let qid = quote.int().unwrap();
@@ -111,8 +124,9 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
         else {
             panic!("expected list")
         };
-        assert_eq!(index["items"].as_array().unwrap().len(), 1);
+        assert_eq!(index["items"].as_array().unwrap().len(), 2);
         assert_eq!(index["items"][0]["id"], qid);
+        assert_eq!(index["items"][1]["id"], stale);
         for hidden in [draft.int().unwrap(), unrelated.int().unwrap()] {
             assert!(
                 orders
@@ -131,6 +145,22 @@ fn portal_customer_reviews_and_signs_only_their_sent_quotation_once() {
                     .is_err()
             );
         }
+        // the customer cannot do what the salesperson is told about a coupon
+        let Value::Json(offer) = orders
+            .call::<_, Value>(&mut tx, "portal_quotation", (stale,))
+            .await
+            .unwrap()
+        else {
+            panic!("expected quote")
+        };
+        let revision = offer["revision"].as_str().unwrap().to_owned();
+        refused(
+            orders
+                .call::<_, ()>(&mut tx, "portal_accept_quotation", (stale, revision, true))
+                .await,
+            ErrorKind::UserError,
+            "This quotation cannot be confirmed online. Contact your salesperson.",
+        );
         let Value::Json(detail) = orders
             .call::<_, Value>(&mut tx, "portal_quotation", (qid,))
             .await

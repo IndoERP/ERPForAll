@@ -194,7 +194,8 @@ A coupon line (`loyalty_code` is set) gives its points back to its card once: wh
 coupon is deleted or set to quantity 0, or when its order is cancelled or deleted. Its quantity takes
 no other value, it is not copied with its order, and `action_draft` deletes the lines of a card from a
 cancelled order. `_confirmation_error_message` checks the minimum, the customer and the size of the
-discount again.
+discount again, also against the goods with the same taxes. A customer who signs online is then only
+told to contact the salesperson.
 
 A customer invoice product line can supply `sale_line_id` when created or edited in draft.
 Sales stores its source in `sale.invoice.item`, unique per invoice item. The link contributes
