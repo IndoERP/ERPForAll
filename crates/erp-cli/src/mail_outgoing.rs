@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Connect the mail addon's transaction-free submission phase to the configured relay.
 use crate::smtp;
-use erp_addon_mail::outgoing::{Delivery, Envelope, PreparedSender, Transport};
+use erp_addon_mail::outgoing::{self, Delivery, Envelope, PreparedSender, Transport};
 use erp_fields::Result;
-use erp_orm::{BoxFuture, Transaction};
+use erp_orm::{BeginOptions, BoxFuture, OperationIdentity, SUPERUSER_ID, Transaction};
 
 pub(crate) struct SmtpAdapter;
 impl Transport for SmtpAdapter {
@@ -50,28 +50,14 @@ impl PreparedSender for smtp::Relay {
     }
 }
 
-/// A stopped/revoked job may never enter its handler again. A submission whose result was not
-/// persisted must stay visible for human review. Lock a bounded window across serving nodes.
+/// Record the deliveries whose job stopped for good; see [`outgoing::recover_stopped`].
 pub(crate) async fn recover_stopped(owner: &erp_orm::Orm) -> Result<()> {
-    let mut tx = owner.begin(erp_orm::SUPERUSER_ID).await?;
-    tx.execute(
-        "WITH stopped AS (
-             SELECT m.id,m.job_uuid,m.state FROM mail_outgoing m
-             WHERE m.state IN ('pending','sending') AND m.job_uuid IS NOT NULL
-               AND NOT EXISTS (SELECT FROM erp_job j WHERE j.job_uuid=m.job_uuid::uuid
-                               AND j.state IN ('running','ready','held'))
-             ORDER BY m.id LIMIT 64 FOR UPDATE OF m SKIP LOCKED
-         ), changed AS (
-             UPDATE mail_outgoing m SET
-                  state=CASE WHEN s.state='sending' THEN 'uncertain' ELSE 'failed' END,
-                  last_error=CASE WHEN s.state='sending' THEN 'Job stopped before recording the relay response.'
-                                  ELSE 'Job stopped before relay submission.' END
-             FROM stopped s WHERE m.id=s.id RETURNING m.id,m.job_uuid,m.state,m.last_error
-         )
-         UPDATE mail_outgoing_attempt a SET outcome=c.state,detail=c.last_error
-           FROM changed c WHERE a.outgoing_id=c.id AND a.job_uuid=c.job_uuid AND a.outcome='sending'",
-        &[],
-    ).await?;
+    let mut tx = owner
+        .begin_opts(
+            BeginOptions::new(SUPERUSER_ID).operation_identity(OperationIdentity::generate()?),
+        )
+        .await?;
+    outgoing::recover_stopped(&mut tx).await?;
     tx.commit().await
 }
 
