@@ -581,13 +581,10 @@ async fn post_authorized(
             .map(|h| h.id)
             .zip(dates.iter().copied())
             .collect();
-        // Review the recomputed, locked document at its final accounting date, before
-        // numbering, budget consumption, reconciliation or any other posting effects.
+        // Review the recomputed, locked document before numbering, budget consumption,
+        // reconciliation or any other posting effects.
         if tx.exposure().get(moves.model_id(), "_review_posting").is_some() {
-            let posting_dates: erp_sdk::ValueMap = pairs.iter()
-                .map(|(id,date)| (id.to_string(), Value::Date(*date)))
-                .collect();
-            let ready: bool = moves.call(tx, "_review_posting", (posting_dates,)).await?;
+            let ready: bool = moves.call(tx, "_review_posting", ()).await?;
             if !ready {
                 let generated = tx.scoped_ids::<GeneratedEntry>();
                 if let Some(entry) = headers.iter().find(|h| generated.binary_search(&h.id).is_ok()) {

@@ -906,6 +906,112 @@ async fn carry_on() {
     tx.rollback().await.unwrap();
 }
 
+/// A document of a locked month takes its date on the day it posts. The review covers the draft,
+/// so the decision still holds on the next day.
+#[test]
+fn a_decision_on_a_document_of_a_locked_month_holds_on_a_later_day() {
+    big_stack(locked_month);
+}
+
+async fn locked_month() {
+    let (db, installed) = install("account_approvals").await;
+    let b = setup(&installed, true).await;
+    let orm = policy_orm(&db, &installed).await;
+    let mut tx = begin(&orm, b.accountant).await;
+    let invoice = tx
+        .env()
+        .records("account.move")
+        .unwrap()
+        .create(&mut tx, vec![document(&b, "out_invoice", 100)])
+        .await
+        .unwrap();
+    submit(&mut tx, &invoice).await.unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let zone = async |name: &str| {
+        let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+            .await
+            .unwrap();
+        tx.execute(
+            "UPDATE res_company SET tz=$2 WHERE id=$1",
+            &[&b.company, &name],
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    };
+    let mut tx = erp_testkit::begin_audited_fixture(&installed, SUPERUSER_ID)
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE account_journal SET sequence_reset='year' WHERE id=$1",
+        &[&b.journal],
+    )
+    .await
+    .unwrap();
+    tx.execute(
+        "UPDATE res_company SET fiscalyear_lock_date=
+           date_trunc('year', now() AT TIME ZONE 'Pacific/Pago_Pago')::date - 1 WHERE id=$1",
+        &[&b.company],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    drop(tx);
+    let runner = erp_orm::jobs::JobRunner::builder(
+        orm.clone(),
+        erp_security::jobs::SecurityJobPrincipalResolver,
+    )
+    .exclude_elevated()
+    .build()
+    .unwrap();
+    for approve in [true, false] {
+        zone("Pacific/Pago_Pago").await;
+        let mut tx = begin(&orm, b.accountant).await;
+        let draft = tx
+            .env()
+            .records("account.move")
+            .unwrap()
+            .create(&mut tx, vec![document(&b, "out_refund", 100)])
+            .await
+            .unwrap();
+        let id = draft.int().unwrap();
+        submit(&mut tx, &draft).await.unwrap();
+        assert_eq!(request(&mut tx, id).await.1, "pending");
+        tx.commit().await.unwrap();
+        drop(tx);
+        decide(&orm, b.manager, id, approve).await;
+        // The calendar is a day or more further here at any moment.
+        zone("Pacific/Kiritimati").await;
+        let job = runner
+            .claim(8)
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|job| job.kind().name == "base.approval_action")
+            .unwrap();
+        runner.run_claimed(job).await.unwrap();
+        let mut tx = begin(&orm, b.accountant).await;
+        let row = tx
+            .query(
+                "SELECT m.state,m.date>c.fiscalyear_lock_date,
+                    (SELECT r.automatic_action FROM ir_approval_request r
+                     WHERE r.target_model='account.move' AND r.document_id=m.id)
+                 FROM account_move m JOIN res_company c ON c.id=m.company_id WHERE m.id=$1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        assert_eq!(row[0].get::<_, &str>(2), "Completed");
+        assert_eq!(
+            row[0].get::<_, &str>(0),
+            if approve { "posted" } else { "cancel" }
+        );
+        assert_eq!(row[0].get::<_, bool>(1), approve);
+        tx.rollback().await.unwrap();
+    }
+}
+
 #[test]
 fn budget_review_is_company_scoped_and_survives_deactivation() {
     big_stack(budgets);
