@@ -438,6 +438,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             direct.to_string().contains("Validate the return"),
             "{direct}"
         );
+        let delivered = delivery.related(&mut tx, "move_line_ids").await.unwrap();
         for open in [15, 30] {
             let Value::Map(result) = action(&delivery, &mut tx, "action_return").await else {
                 unreachable!("Return form expected")
@@ -457,6 +458,14 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 .await
                 .unwrap();
             action_done(&returned, &mut tx, "action_assign").await;
+            let lot = delivered.cell(&mut tx, "lot_id").await.unwrap();
+            returned
+                .related(&mut tx, "move_line_ids")
+                .await
+                .unwrap()
+                .write(&mut tx, RawVals::new().set_cell("lot_id", lot))
+                .await
+                .unwrap();
             action_done(&returned, &mut tx, "button_validate").await;
             let credit = document(&mut tx, &returned, "action_credit_return").await;
             action_done(&credit, &mut tx, "action_post").await;
