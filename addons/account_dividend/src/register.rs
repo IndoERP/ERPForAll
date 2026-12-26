@@ -60,27 +60,31 @@ pub(crate) async fn owners(tx: &mut Transaction, env: &Env, id: i64) -> Result<V
     Ok(owners)
 }
 
-/// Use the same trading-partner precedence as general ledger posting. Compare
+/// Use the same trading-partner precedence as general ledger posting, which does not tag a
+/// company's entries with itself: an owner may be a contact person of the issuer. Compare
 /// links without returning the identities of companies outside the user's scope.
 /// The caller has already checked the register, its rows and all legal partners.
 pub(crate) async fn validate_links(tx: &mut Transaction, id: i64) -> Result<()> {
     let conflicts = tx
         .query(
-            "SELECT 1 FROM account_share_holding h
+            &format!(
+                "SELECT 1 FROM account_share_holding h
          JOIN account_share_register r ON r.id=h.register_id
+         JOIN res_company issuer ON issuer.id=r.company_id
          JOIN res_partner p ON p.id=h.partner_id
          WHERE h.register_id=$1 AND (
-            r.company_id=h.holder_company_id OR
-            h.holder_company_id IS DISTINCT FROM COALESCE(
-              p.trading_partner_company_id,
-              (SELECT c.id FROM res_company c WHERE c.partner_id=p.id ORDER BY c.id LIMIT 1))
+            r.company_id=h.holder_company_id OR issuer.partner_id=p.id OR
+            r.company_id=p.trading_partner_company_id OR
+            h.holder_company_id IS DISTINCT FROM NULLIF({}, r.company_id)
          ) LIMIT 1",
+                erp_addon_account::consolidation::partner_company_sql("p.id")
+            ),
             &[&id],
         )
         .await?;
     if !conflicts.is_empty() {
         return Err(Error::validation(
-            "Check the shareholder and group company links. Use the company's own contact or trading partner. The issuer cannot own itself.",
+            "Check the shareholder and group company links. Use the company's own contact or trading partner. A person who holds the shares privately needs a contact that does not belong to another group company. The issuer cannot own itself.",
         ));
     }
     Ok(())

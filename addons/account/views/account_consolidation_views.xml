@@ -2,6 +2,19 @@
 <!-- SPDX-License-Identifier: MIT OR Apache-2.0 -->
 <!-- Group Financial Consolidation: Groups, Units, FS Chart, Account Mapping, Runs & Adjustments -->
 <erp>
+  <record id="res_partner_form_trading_partner" model="ir.ui.view">
+    <field name="name">res.partner.form.trading.partner</field>
+    <field name="model">res.partner</field>
+    <field name="inherit_id" ref="base.partner_form"/>
+    <field name="arch" type="xml">
+      <xpath expr="//page[@name='accounting']/field[@name='bank_ids']" position="before">
+        <group string="Group Consolidation" feature_group="account.group_group_consolidation">
+          <field name="trading_partner_company_id" placeholder="The company of the group that this contact stands for"/>
+        </group>
+      </xpath>
+    </field>
+  </record>
+
   <!-- Consolidation Units -->
   <record id="view_consolidation_unit_list" model="ir.ui.view">
     <field name="name">account.consolidation.unit.list</field>

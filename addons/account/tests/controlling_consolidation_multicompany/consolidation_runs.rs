@@ -920,3 +920,63 @@ async fn amounts_keep_the_exchange_rate_of_their_month_and_day() {
     drop(tx);
     h.cleanup().await.unwrap();
 }
+
+#[tokio::test]
+async fn an_invoice_to_an_address_of_a_group_company_is_intercompany() {
+    let (h, idr) = start().await;
+    let mut tx = h.begin().await.unwrap();
+    let holding = member(&mut tx, "Holding", idr).await;
+    let mut plant = member(&mut tx, "Plant", idr).await;
+    let contacts = tx.env().records("res.partner").unwrap();
+    let address = RawVals::new()
+        .set_cell("name", Cell::Str("Plant - Finance".into()))
+        .set_cell("type", Cell::Str("invoice".into()))
+        .set_cell("parent_id", Cell::Id(plant.partner));
+    let address = contacts.create(&mut tx, vec![address]).await.unwrap();
+    let own = std::mem::replace(&mut plant.partner, address.ids()[0]);
+    let (debit, credit) = (holding.receivable, holding.revenue);
+    book(&mut tx, &holding, debit, credit, Some(&plant), "100").await;
+    plant.partner = own;
+    let (debit, credit) = (plant.expense, plant.payable);
+    book(&mut tx, &plant, debit, credit, Some(&holding), "100").await;
+    let tagged = tx
+        .query(
+            "SELECT count(*)::int8 FROM account_move_line \
+             WHERE company_id = $1 AND trading_partner_company_id = $2",
+            &[&holding.id, &plant.id],
+        )
+        .await
+        .unwrap()[0]
+        .get::<_, i64>(0);
+    assert_eq!(tagged, 2);
+
+    let units = vec![parent(&holding), unit(&plant, "full", "100")];
+    let (_, run) = group_run(&mut tx, idr, units).await;
+    let settled = [
+        ("1200", "0"),
+        ("1250", "0"),
+        ("2150", "0"),
+        ("4100", "0"),
+        ("4150", "0"),
+    ];
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &settled).await;
+    assert_eq!(text_of(&mut tx, &run, "review_notes").await, "");
+
+    // Entries of earlier versions have no tag. A link on the contact itself comes first.
+    tx.execute(
+        "UPDATE account_move_line SET trading_partner_company_id = NULL",
+        &[],
+    )
+    .await
+    .unwrap();
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &settled).await;
+    let link = RawVals::new().set_cell("trading_partner_company_id", Cell::Id(holding.id));
+    address.write(&mut tx, link).await.unwrap();
+    call(&mut tx, &run, "action_execute_run").await;
+    assert_items(&mut tx, &run, &[("1200", "100"), ("4100", "-100")]).await;
+    tx.rollback().await.unwrap();
+    drop(tx);
+    h.cleanup().await.unwrap();
+}
