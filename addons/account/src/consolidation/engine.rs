@@ -5,11 +5,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RateBook, RoundingTable};
-use erp_sdk::money::{Increment, RateDateRule};
+use erp_addon_base::money::{CURRENCY_ROUNDING_MODE, RoundingTable};
+use erp_sdk::Operation;
+use erp_sdk::money::{FxSnapshot, Increment};
 use erp_sdk::prelude::*;
-use erp_sdk::{ErrorKind, Operation};
 
+use super::rates::{EARLIER_PROFIT, RunRates};
 use super::{
     AccountConsolidationGroup, db, default_fs_code_for_account_type, ensure_group_company_access,
     reopen_runs, strip_default_context,
@@ -17,6 +18,24 @@ use super::{
 
 fn quantize_inc(value: Decimal, inc: &Increment) -> Result<Decimal> {
     Ok(inc.quantize(value, CURRENCY_ROUNDING_MODE)?)
+}
+
+/// An amount in the group currency and the rate of one unit; without a rate it is in that currency.
+fn translate(
+    amount: Decimal,
+    rate: Option<&FxSnapshot>,
+    group_inc: &Increment,
+) -> Result<(Decimal, Decimal)> {
+    let Some(rate) = rate else {
+        return Ok((quantize_inc(amount, group_inc)?, Decimal::ONE));
+    };
+    let converted = rate
+        .convert_exact(amount)?
+        .quantize(group_inc, CURRENCY_ROUNDING_MODE)?;
+    let unit_rate = rate
+        .convert_exact(Decimal::ONE)?
+        .quantize(&Increment::new(Decimal::new(1, 6))?, CURRENCY_ROUNDING_MODE)?;
+    Ok((converted, unit_rate))
 }
 
 async fn resolve_default_today(tx: &mut Transaction, env: &Env) -> Result<Date> {
@@ -251,26 +270,16 @@ async fn open_ic_differences(
     )))
 }
 
-/// Before 1.51 a run stayed executed when an adjustment was posted after the execution. Its ledger
-/// does not have that adjustment, so it has to be executed again before it can be locked.
+/// 1.51 calculates a run in another way: with the rates of each month and day, investments at every
+/// level, and the adjustments that were posted after the execution. An executed run would be locked
+/// with the figures of the old way, so it has to be executed again. Locked runs stay as they are.
 #[erp_sdk::migration(addon = "account", version = "1.51", stage = post)]
-pub async fn reopen_runs_without_their_adjustments(
+pub async fn reopen_executed_runs(
     tx: &mut Transaction,
     _from: &erp_sdk::migrations::SemverVersion,
 ) -> Result<()> {
     tx.execute(
-        "UPDATE account_consolidation_run r SET state = 'draft' \
-         WHERE r.state = 'executed' AND EXISTS ( \
-             SELECT 1 FROM ( \
-                 SELECT l.consolidation_account_id AS item, l.amount \
-                 FROM account_consolidation_adjustment_line l \
-                 JOIN account_consolidation_adjustment a ON a.id = l.adjustment_id \
-                 WHERE a.run_id = r.id AND a.state = 'posted' \
-                 UNION ALL \
-                 SELECT l.consolidation_account_id, -l.group_amount \
-                 FROM account_consolidation_line l \
-                 WHERE l.run_id = r.id AND l.posting_level = '10_manual_adjustment' \
-             ) x GROUP BY x.item HAVING SUM(x.amount) <> 0)",
+        "UPDATE account_consolidation_run SET state = 'draft' WHERE state = 'executed'",
         &[],
     )
     .await?;
@@ -900,107 +909,74 @@ impl AccountConsolidationRun {
             .unwrap_or(units[0].company_id);
         let rate_co_rec = real_id(rate_company_id)?;
 
-        // Load RateBooks once for closing, average, historical, and spot fallback.
-        // Propagate real errors loudly; only tolerate Missing rate type when fallback_to_spot is enabled.
-        let spot_book = RateBook::load(
+        let mut rates = RunRates::load(
             run.env(),
             tx,
             rate_co_rec,
+            group_cur_rec,
+            currency_vec,
             date_to,
-            RateDateRule::OnOrBefore,
-            &currency_vec,
+            [closing_code, average_code, historical_code],
+            fallback_to_spot,
         )
         .await?;
-        let load_typed_opt = |res: Result<RateBook>| -> Result<Option<RateBook>> {
-            match res {
-                Ok(book) => Ok(Some(book)),
-                Err(err) if fallback_to_spot && err.kind() == ErrorKind::Missing => Ok(None),
-                Err(err) => Err(err),
-            }
-        };
-        let closing_book = load_typed_opt(
-            RateBook::load_typed(
-                run.env(),
-                tx,
-                rate_co_rec,
-                date_to,
-                &closing_code,
-                &currency_vec,
-            )
-            .await,
-        )?;
-        let average_book = load_typed_opt(
-            RateBook::load_typed(
-                run.env(),
-                tx,
-                rate_co_rec,
-                date_to,
-                &average_code,
-                &currency_vec,
-            )
-            .await,
-        )?;
-        let historical_book = load_typed_opt(
-            RateBook::load_typed(
-                run.env(),
-                tx,
-                rate_co_rec,
-                date_to,
-                &historical_code,
-                &currency_vec,
-            )
-            .await,
-        )?;
 
-        let translate_amount = |local_cur_id: i64,
-                                amount: Decimal,
-                                rate_method: &str|
-         -> Result<(Decimal, Decimal)> {
-            if local_cur_id == group_currency_id || amount.is_zero() {
-                return Ok((quantize_inc(amount, group_inc)?, Decimal::ONE));
-            }
-            let from_cur = real_id(local_cur_id)?;
-            let typed_book = match rate_method {
-                "closing" => closing_book.as_ref(),
-                "average" => average_book.as_ref(),
-                "historical" => historical_book.as_ref(),
-                "computed_cta" => {
-                    return Err(Error::validation(
-                        "Cannot directly translate a local GL balance using rate method 'computed_cta'.",
-                    ));
-                }
-                other => {
-                    return Err(Error::validation(format!(
-                        "Unsupported translation rate method '{other}'."
-                    )));
-                }
-            };
-            let snap = if let Some(book) = typed_book {
-                match book.snapshot(from_cur, group_cur_rec) {
-                    Ok(s) => s,
-                    Err(e)
-                        if fallback_to_spot
-                            && matches!(e.kind(), ErrorKind::Missing | ErrorKind::UserError) =>
-                    {
-                        spot_book.snapshot(from_cur, group_cur_rec)?
-                    }
-                    Err(e) => return Err(e),
-                }
-            } else if fallback_to_spot {
-                spot_book.snapshot(from_cur, group_cur_rec)?
-            } else {
-                return Err(Error::user(format!(
-                    "Missing '{rate_method}' currency rate for conversion on {date_to}."
-                )));
-            };
-            let exact = snap.convert_exact(amount)?;
-            let converted = exact.quantize(group_inc, CURRENCY_ROUNDING_MODE)?;
-            let rate_inc = Increment::new(Decimal::new(1, 6))?;
-            let unit_rate = snap
-                .convert_exact(Decimal::ONE)?
-                .quantize(&rate_inc, CURRENCY_ROUNDING_MODE)?;
-            Ok((converted, unit_rate))
+        // The item of an account type in the default chart.
+        let default_item = |atype: &str| -> Result<Option<i64>> {
+            let code = default_fs_code_for_account_type(atype)?;
+            Ok(fs_by_code.get(code).copied())
         };
+        // The item of an account, and the item that its balances with group companies go to instead.
+        // Mappings to an item with an elimination role and investments keep their item.
+        let items_of = |unit: &UnitInfo, account: i64, atype: &str| -> Result<_> {
+            if unit.investment_account_id == Some(account) {
+                let item = fs_by_role
+                    .get("investment_in_sub")
+                    .or_else(|| fs_by_code.get("1550"));
+                return Ok((item.copied(), None));
+            }
+            let explicit = explicit_map.get(&(unit.company_id, account)).copied();
+            let item = match explicit {
+                Some(item) => Some(item),
+                None => default_item(atype)?,
+            };
+            let intercompany = match atype {
+                _ if explicit
+                    .and_then(|id| fs_by_id.get(&id))
+                    .is_some_and(|item| item.ic_role != "none") =>
+                {
+                    None
+                }
+                "asset_receivable" => ic_ar_fs_id,
+                "liability_payable" => ic_ap_fs_id,
+                "income" | "income_other" => ic_rev_fs_id,
+                "expense" | "expense_direct_cost" | "expense_other" => ic_exp_fs_id,
+                _ => None,
+            };
+            Ok((item, intercompany))
+        };
+        // Profit and loss is read per month. Accounts that may go to an item with historical rates,
+        // and balance sheet accounts that may go to one with average rates, are read per day.
+        let mut accounts = Vec::<(i64, String, bool)>::new();
+        if units
+            .iter()
+            .any(|u| u.local_currency_id != group_currency_id)
+        {
+            let rows = tx
+                .query(
+                    "SELECT id::int8, account_type::text, COALESCE(include_initial_balance, true) \
+                     FROM account_account WHERE account_type <> 'off_balance'",
+                    &[],
+                )
+                .await?;
+            for row in rows {
+                accounts.push((
+                    row.try_get(0).map_err(db)?,
+                    row.try_get(1).map_err(db)?,
+                    row.try_get(2).map_err(db)?,
+                ));
+            }
+        }
 
         // =====================================================================
         // STAGE 1 (Posting Level 00): Local Extraction, Multi-Rate Translation & CTA
@@ -1021,11 +997,32 @@ impl AccountConsolidationRun {
             // - Balance sheet accounts (include_initial_balance = true): cumulative <= date_to
             // - P&L accounts (include_initial_balance = false): period [date_from, date_to]
             // - Prior-year P&L (date < date_from) rolls into Retained Earnings!
+            // - A foreign entity: per month or day where the rate depends on it
+            let foreign = unit.local_currency_id != group_currency_id;
+            let mut daily = Vec::<i64>::new();
+            for (account, atype, cumulative) in accounts.iter().filter(|_| foreign) {
+                let (item, intercompany) = items_of(unit, *account, atype)?;
+                let by_day = [item, intercompany, default_item(atype)?]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|id| fs_by_id.get(&id))
+                    .any(|item| match item.rate_method.as_str() {
+                        "historical" => true,
+                        "average" => *cumulative,
+                        _ => false,
+                    });
+                if by_day {
+                    daily.push(*account);
+                }
+            }
             let rows = tx
                 .query(
                     "SELECT l.account_id::int8, a.account_type::text, \
-                            COALESCE(a.include_initial_balance, true), \
                             COALESCE(l.trading_partner_company_id, p.trading_partner_company_id, rc.id)::int8, \
+                            CASE WHEN l.account_id = ANY($4::int8[]) THEN l.date \
+                                 WHEN $5 AND NOT COALESCE(a.include_initial_balance, true) \
+                                 THEN date_trunc('month', l.date)::date \
+                                 ELSE $3 END, \
                             SUM(CASE WHEN COALESCE(a.include_initial_balance, true) THEN l.balance \
                                      WHEN l.date >= $2 THEN l.balance ELSE 0 END), \
                             SUM(CASE WHEN NOT COALESCE(a.include_initial_balance, true) AND l.date < $2 \
@@ -1041,91 +1038,48 @@ impl AccountConsolidationRun {
                      WHERE l.company_id = $1 AND l.parent_state = 'posted' \
                        AND j.journal_group_id IS NULL \
                        AND l.date <= $3 AND a.account_type <> 'off_balance' \
-                     GROUP BY l.account_id, a.account_type, a.include_initial_balance, \
-                              COALESCE(l.trading_partner_company_id, p.trading_partner_company_id, rc.id)",
-                    &[&unit.company_id, &date_from, &date_to],
+                     GROUP BY 1, 2, 3, 4",
+                    &[&unit.company_id, &date_from, &date_to, &daily, &foreign],
                 )
                 .await?;
+            // Per account and trading partner: the balance of each day that has its own rate.
+            let mut balances =
+                BTreeMap::<(i64, Option<i64>), (String, BTreeMap<Date, Decimal>)>::new();
+            let mut earlier_profit = BTreeMap::<Date, Decimal>::new();
+            for row in rows {
+                let key = (row.try_get(0).map_err(db)?, row.try_get(2).map_err(db)?);
+                let atype: String = row.try_get(1).map_err(db)?;
+                let day: Date = row.try_get(3).map_err(db)?;
+                let (_, days) = balances
+                    .entry(key)
+                    .or_insert_with(|| (atype, BTreeMap::new()));
+                *days.entry(day).or_default() += row.try_get::<_, Decimal>(4).map_err(db)?;
+                *earlier_profit.entry(day).or_default() +=
+                    row.try_get::<_, Decimal>(5).map_err(db)?;
+            }
 
             let mut unit_translated_sum = Decimal::ZERO;
-            let mut prior_retained_local = Decimal::ZERO;
             let mut equity_accounts = BTreeSet::<i64>::new();
 
-            for row in rows {
-                let acc_id: i64 = row.try_get(0).map_err(db)?;
-                let atype: String = row.try_get(1).map_err(db)?;
-                let _is_bs: bool = row.try_get(2).map_err(db)?;
-                let raw_tp: Option<i64> = row.try_get(3).map_err(db)?;
-                let main_local: Decimal = row.try_get(4).map_err(db)?;
-                let prior_pl_local: Decimal = row.try_get(5).map_err(db)?;
-
-                prior_retained_local += prior_pl_local;
-                if main_local.is_zero() {
+            for ((acc_id, raw_tp), (atype, days)) in balances {
+                if days.values().all(Decimal::is_zero) {
                     continue;
                 }
-                let scaled_local = quantize_inc(main_local * scale_factor, local_inc)?;
-
                 // Resolve Trading Partner only when it is another company inside this consolidation group.
                 let tp_co = raw_tp
                     .filter(|tp| *tp != unit.company_id && consolidated_share.contains_key(tp));
 
                 // Determine Group FS Item. Respect explicit IC/investment mappings; auto-route
                 // standard third-party AR/AP/Rev/Exp accounts when tagged with an intercompany TP.
-                let explicit_id = explicit_map.get(&(unit.company_id, acc_id)).copied();
                 let no_item = || {
                     Error::validation(format!(
                         "No Group FS Item mapping found for account {acc_id} (type '{atype}') in company '{}'.",
                         unit.company_name
                     ))
                 };
-                let default_fs_id = || -> Result<i64> {
-                    let code = default_fs_code_for_account_type(&atype)?;
-                    fs_by_code.get(code).copied().ok_or_else(no_item)
-                };
-                let base_fs_id = if Some(acc_id) == unit.investment_account_id {
-                    fs_by_role
-                        .get("investment_in_sub")
-                        .or_else(|| fs_by_code.get("1550"))
-                        .copied()
-                        .ok_or_else(no_item)?
-                } else if let Some(eid) = explicit_id {
-                    eid
-                } else {
-                    default_fs_id()?
-                };
-                let mut fs_id = base_fs_id;
-                if atype == "equity" && !unit.is_parent {
-                    equity_accounts.insert(acc_id);
-                }
-
-                let explicit_has_role = explicit_id
-                    .and_then(|id| fs_by_id.get(&id))
-                    .is_some_and(|item| item.ic_role != "none");
-
-                if tp_co.is_some()
-                    && !explicit_has_role
-                    && Some(acc_id) != unit.investment_account_id
-                {
-                    if atype == "asset_receivable"
-                        && let Some(id) = ic_ar_fs_id
-                    {
-                        fs_id = id;
-                    } else if atype == "liability_payable"
-                        && let Some(id) = ic_ap_fs_id
-                    {
-                        fs_id = id;
-                    } else if matches!(atype.as_str(), "income" | "income_other")
-                        && let Some(id) = ic_rev_fs_id
-                    {
-                        fs_id = id;
-                    } else if matches!(
-                        atype.as_str(),
-                        "expense" | "expense_direct_cost" | "expense_other"
-                    ) && let Some(id) = ic_exp_fs_id
-                    {
-                        fs_id = id;
-                    }
-                }
+                let (item, ic_item) = items_of(unit, acc_id, &atype)?;
+                let base_fs_id = item.ok_or_else(no_item)?;
+                let fs_id = tp_co.and(ic_item).unwrap_or(base_fs_id);
 
                 // Both sides of a pair hold the part that both companies bring into the group. The
                 // rest is owed by or to outside owners and stays on the ordinary item.
@@ -1135,33 +1089,47 @@ impl AccountConsolidationRun {
                         "ic_receivable" | "ic_payable" | "ic_revenue" | "ic_expense"
                     )
                 });
-                let inside = match tp_co {
-                    Some(tp) if intercompany => quantize_inc(
-                        main_local * scale_factor * consolidated_share[&tp],
-                        local_inc,
-                    )?,
-                    _ => scaled_local,
-                };
-                let outside = scaled_local - inside;
-                let mut parts = vec![(fs_id, inside)];
-                if !outside.is_zero() {
+                let partner_share = tp_co
+                    .filter(|_| intercompany)
+                    .map_or(Decimal::ONE, |tp| consolidated_share[&tp]);
+                let mut parts = vec![(fs_id, true)];
+                if partner_share != Decimal::ONE {
                     let ordinary = if fs_id == base_fs_id {
-                        default_fs_id()?
+                        default_item(&atype)?.ok_or_else(no_item)?
                     } else {
                         base_fs_id
                     };
-                    parts.push((ordinary, outside));
+                    parts.push((ordinary, false));
                 }
 
-                for (fs_id, part_local) in parts {
-                    if part_local.is_zero() {
-                        continue;
-                    }
+                let mut lines = Vec::new();
+                for (fs_id, inside) in parts {
                     let fs_item = fs_by_id
                         .get(&fs_id)
                         .ok_or_else(|| Error::invariant("Missing Group FS item in map"))?;
-                    let (grp_amt, eff_rate) =
-                        translate_amount(unit.local_currency_id, part_local, &fs_item.rate_method)?;
+                    let method = fs_item.rate_method.as_str();
+                    let per_rate = rates
+                        .per_rate(tx, method, real_id(unit.local_currency_id)?, &days)
+                        .await?;
+                    for (rate, local) in per_rate {
+                        let local = local * scale_factor;
+                        let shared = quantize_inc(local * partner_share, local_inc)?;
+                        let part_local = if inside {
+                            shared
+                        } else {
+                            quantize_inc(local, local_inc)? - shared
+                        };
+                        if !part_local.is_zero() {
+                            lines.push((fs_id, fs_item, part_local, rate));
+                        }
+                    }
+                }
+                if atype == "equity" && !unit.is_parent && !lines.is_empty() {
+                    equity_accounts.insert(acc_id);
+                }
+
+                for (fs_id, fs_item, part_local, rate) in lines {
+                    let (grp_amt, eff_rate) = translate(part_local, rate.as_ref(), group_inc)?;
 
                     unit_translated_sum += grp_amt;
 
@@ -1270,11 +1238,22 @@ impl AccountConsolidationRun {
                     ));
                 }
             }
-            // Prior-year P&L rolls into Retained Earnings at historical rate.
-            if !prior_retained_local.is_zero() {
-                let scaled_prior = quantize_inc(prior_retained_local * scale_factor, local_inc)?;
-                let (grp_amt, eff_rate) =
-                    translate_amount(unit.local_currency_id, scaled_prior, "historical")?;
+            // Prior-year P&L rolls into Retained Earnings at the average rate of its month, as in the
+            // run of its own year.
+            let earlier_profit = rates
+                .per_rate(
+                    tx,
+                    EARLIER_PROFIT,
+                    real_id(unit.local_currency_id)?,
+                    &earlier_profit,
+                )
+                .await?;
+            for (rate, local) in earlier_profit {
+                let scaled_prior = quantize_inc(local * scale_factor, local_inc)?;
+                if scaled_prior.is_zero() {
+                    continue;
+                }
+                let (grp_amt, eff_rate) = translate(scaled_prior, rate.as_ref(), group_inc)?;
                 unit_translated_sum += grp_amt;
                 *unit_equity_components
                     .entry(unit.company_id)
@@ -1567,7 +1546,7 @@ impl AccountConsolidationRun {
 
         // 2c. Investments vs subsidiary share capital + goodwill, per subsidiary so that goodwill of
         // one entity never nets against a bargain purchase of another. Associates are left alone.
-        let mut notes: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = rates.note().into_iter().collect();
         for (company, accounts) in &unit_capital_accounts {
             if accounts.len() > 1 {
                 notes.push(format!(
