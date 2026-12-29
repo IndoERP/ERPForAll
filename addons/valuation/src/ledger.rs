@@ -248,8 +248,24 @@ pub(crate) async fn post_adjustment(
         None
     } else {
         let mut original = Vec::new();
-        for row in tx.query("SELECT s.account_id,d.analytic_account_id,SUM(s.amount) FROM stock_cost_issue_restatement s JOIN stock_cost_distribution d ON d.id=s.distribution_id AND d.company_id=s.company_id WHERE s.adjustment_id=$1 AND s.company_id=$2 GROUP BY s.account_id,d.analytic_account_id",&[&adjustment,&company]).await? {
-            original.push((row.try_get(0).map_err(decode)?,row.try_get(1).map_err(decode)?,row.try_get(2).map_err(decode)?));
+        for row in tx
+            .query(
+                "SELECT x.account_id, d.analytic_account_id, sum(x.amount)
+             FROM stock_cost_issue_restatement s
+             JOIN stock_cost_distribution d ON d.id=s.distribution_id AND d.company_id=s.company_id
+             CROSS JOIN LATERAL (VALUES (s.account_id,s.amount),
+                                        (d.delivered_cogs_id,s.returned_cogs)) x(account_id,amount)
+             WHERE s.adjustment_id=$1 AND s.company_id=$2 AND x.amount<>0
+             GROUP BY x.account_id,d.analytic_account_id",
+                &[&adjustment, &company],
+            )
+            .await?
+        {
+            original.push((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+                row.try_get(2).map_err(decode)?,
+            ));
         }
         post_dimensional_entry(
             env,

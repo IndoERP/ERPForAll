@@ -4,6 +4,8 @@
 
 Upgrade Stock, Accounting, Purchase (if installed) and Inventory Accounting together on a database copy first. Keep invoice-date costs disabled until the purchase, sales, return and period-close suites and your opening reconciliation pass. An unset start date preserves immediate delivery expense recognition. Existing Vendor bill rules are retired and identified in the rule list. Review Supplier receipt rules because receipts and bills must clear the same GRNI account.
 
+Upgrade Inventory Accounting (`valuation`) to 1.12 before posting new corrections. The upgrade adds a separate amount for costs expensed on returns to another warehouse. It preserves posted journal entries. If you already use invoice-date expenses, reconcile prior returns and their corrections against **Stock Interim (Delivered)** before closing the period.
+
 On an Inventory Loss location, **Use for inventory counts** selects the company’s count destination. Unset this on the old location first. If no destination is designated, the first count creates a dedicated location. Inventory loss rules apply on the outbound side for shortages and on the inbound side for gains. Scope priority is variant, template, closest category, class and general. Within the same product scope, location takes priority over warehouse, then operation. Omit the operation to use the same expense account for both directions. Use Preview Posting Accounts to check the winning rule.
 
 ## Published changes
@@ -65,5 +67,9 @@ A customer can bring goods back to another warehouse than the one that sold them
 Install Sales integrated with Inventory. Assign **Stock Interim (Delivered)** as a separate current asset on a primary book. Set the recognition start date. A rule may override the account. Linked sales order deliveries use the interim account. POS and other unlinked deliveries retain direct cost recognition. Supplier-to-customer dropshipments have no owned inventory issue. Use a dedicated inventory loss location to expense samples and donations.
 
 An invoice consumes eligible deliveries in order. Draft lot choices use one lot name and quantity per line separated by an equals sign. A pre-delivery estimate uses reservations or a pool unit cost. Actual delivery replaces the estimate and posts the difference. Posted allocations retain their source account and lot. A price-only adjustment skips stock clearing. Goods reversals check the returned quantities. The delivered reconciliation page on the book separates billed and unbilled amounts per sales order line and account. Its balance reflects the current ledger.
+
+A goods credit reverses the cost recorded when the return was validated. For example, deliver and invoice two units at a cost of 100 each. Return one unit to the original warehouse, then add 20 to the receipt cost. Inventory and COGS each take 10. The credit releases the original 100 from interim, leaving Inventory and COGS at 110 each. Posting the credit before the correction gives the same balances.
+
+For a return into a separate warehouse cost pool, the returned unit keeps its original value. The late correction for that unit goes directly to the delivery’s COGS account, including when the customer has already received a full credit. The share for any delivered units still awaiting invoicing remains in interim.
 
 Before activation, test a delivery across month-end in both document orders, concurrent claims on one serial, partial invoices, returns and credit notes, reset and repost, delayed price adjustments, mixed lots and booked account changes. Compare the report to the general ledger by interim account and verify that invoice output never contains cost amounts.

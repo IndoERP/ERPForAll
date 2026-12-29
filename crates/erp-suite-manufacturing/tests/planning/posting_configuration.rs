@@ -1341,6 +1341,13 @@ fn upgrade_retires_existing_vendor_bill_rules_without_widening_their_scope() {
         )
         .await
         .unwrap();
+        // The earlier valuation schema recorded only the amount on the issue account.
+        tx.execute(
+            "ALTER TABLE stock_cost_issue_restatement DROP COLUMN returned_cogs",
+            &[],
+        )
+        .await
+        .unwrap();
         tx.execute(
             "UPDATE ir_module_module SET latest_version='1.9.0' WHERE name='valuation'",
             &[],
@@ -1360,6 +1367,12 @@ fn upgrade_retires_existing_vendor_bill_rules_without_widening_their_scope() {
         .unwrap();
         assert!(upgraded.post_commit.is_clean());
         let mut tx = upgraded.orm.begin(SUPERUSER_ID).await.unwrap();
+        tx.query(
+            "SELECT returned_cogs FROM stock_cost_issue_restatement LIMIT 0",
+            &[],
+        )
+        .await
+        .unwrap();
         let retired = tx
             .env()
             .records("stock.posting.rule")

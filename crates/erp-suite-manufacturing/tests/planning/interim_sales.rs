@@ -1,18 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Exercise the same Sale, Stock and Accounting methods used by the three forms.
+#[path = "return_costs.rs"]
+mod return_costs;
 use super::*;
 
-#[test]
-fn a_billed_lot_clears_interim_once_in_both_document_orders() {
-    run(|| async {
+struct SalesFixture {
+    _db: erp_testkit::TestDb,
+    orm: erp_orm::Orm,
+    operator: i64,
+    reviewer: i64,
+    setup: Config,
+    customer_id: i64,
+    start: Date,
+    asset: i64,
+    interim: i64,
+    cogs: i64,
+    income: i64,
+    freight: i64,
+    deposits: i64,
+}
+
+impl SalesFixture {
+    async fn new(method: &str, scope: &str) -> Self {
         let (db, initial) = installed(&["valuation", "purchase_stock", "sale_stock"], false).await;
         let mut tx = erp_testkit::begin_audited_fixture(&initial, SUPERUSER_ID)
             .await
             .unwrap();
         let company = xid(&mut tx, "base", "main_company").await;
         ensure_admin(&mut tx, company).await;
-        let system = xid(&mut tx, "base", "group_system").await;
-        let operator = staff(&mut tx, company, system, "interim-operator").await;
         tx.execute(
             "UPDATE res_company SET allow_posted_reset=true WHERE id=$1",
             &[&company],
@@ -40,6 +55,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             .unwrap();
         let asset = account(&mut tx, company, "SI120", "asset_current").await;
         let interim = account(&mut tx, company, "SI125", "asset_current").await;
+        let freight = account(&mut tx, company, "SI215", "liability_current").await;
         let grni = account(&mut tx, company, "SI210", "liability_current").await;
         let cogs = account(&mut tx, company, "SI610", "expense_direct_cost").await;
         let adjustment = account(&mut tx, company, "SI620", "expense").await;
@@ -83,7 +99,9 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 .set_cell("company_id", Cell::Id(company))
                 .set_cell("name", text("Invoice-date COGS"))
                 .set_cell("effective_from", Cell::Date(start))
-                .set_cell("method", text("specific"))
+                .set_cell("method", text(method))
+                .set_cell("cost_scope", text(scope))
+                .set_cell("landed_cost_id", Cell::Id(freight))
                 .set_cell("journal_id", Cell::Id(journal.int().unwrap()))
                 .set_cell("asset_id", Cell::Id(asset))
                 .set_cell("grni_id", Cell::Id(grni))
@@ -124,18 +142,64 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
             book: ledger.int().unwrap(),
             today,
         };
-        let customer_id = customer.int().unwrap();
-        tx.commit().await.unwrap();
-        drop(tx);
+        let (orm, [operator, reviewer]) = commit_users(&db, &initial, tx, company).await;
+        Self {
+            _db: db,
+            orm,
+            operator,
+            reviewer,
+            setup,
+            customer_id: customer.int().unwrap(),
+            start,
+            asset,
+            interim,
+            cogs,
+            income,
+            freight,
+            deposits,
+        }
+    }
 
-        let orm = policy_orm(&db, &initial).await;
-        let mut tx = orm
-            .begin_with(
-                UserId::new(operator).unwrap(),
-                Context::new().with_company_id(company),
-            )
-            .await
-            .unwrap();
+    async fn begin(&self) -> Transaction {
+        session(&self.orm, self.operator, self.setup.company).await
+    }
+
+    async fn order(&self, tx: &mut Transaction, quantity: i64, price: i64) -> Records {
+        create(
+            tx,
+            "sale.order",
+            RawVals::new()
+                .set_cell("company_id", Cell::Id(self.setup.company))
+                .set_cell("partner_id", Cell::Id(self.customer_id))
+                .set_commands(
+                    "order_line",
+                    [Command::Create(
+                        RawVals::new()
+                            .set_cell("product_id", Cell::Id(self.setup.item))
+                            .set_cell("product_uom_qty", Cell::Decimal(quantity.into()))
+                            .set_cell("price_unit", Cell::Decimal(price.into())),
+                    )],
+                ),
+        )
+        .await
+    }
+}
+
+#[test]
+fn a_billed_lot_clears_interim_once_in_both_document_orders() {
+    run(|| async {
+        let fixture = SalesFixture::new("specific", "company").await;
+        let mut tx = fixture.begin().await;
+        let SalesFixture {
+            setup,
+            customer_id,
+            start,
+            interim,
+            cogs,
+            income,
+            ..
+        } = fixture;
+        let Config { company, today, .. } = setup;
         let (_, incoming) = setup.purchase(&mut tx, RawVals::new()).await;
         let line = incoming.related(&mut tx, "move_line_ids").await.unwrap();
         line.write(&mut tx, RawVals::new().set_cell("lot_name", text("LOT-SI")))
@@ -161,23 +225,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
         ] {
             let invoice_first = offset < 0;
             let day = Date::from_days(today.days() + offset);
-            let order = create(
-                &mut tx,
-                "sale.order",
-                RawVals::new()
-                    .set_cell("company_id", Cell::Id(company))
-                    .set_cell("partner_id", Cell::Id(customer_id))
-                    .set_commands(
-                        "order_line",
-                        [Command::Create(
-                            RawVals::new()
-                                .set_cell("product_id", Cell::Id(setup.item))
-                                .set_cell("product_uom_qty", Cell::Decimal(Decimal::TWO))
-                                .set_cell("price_unit", Cell::Decimal(Decimal::from(50))),
-                        )],
-                    ),
-            )
-            .await;
+            let order = fixture.order(&mut tx, 2, 50).await;
             order
                 .call::<_, ()>(&mut tx, "action_confirm", ())
                 .await
@@ -407,23 +455,7 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
         .await
         .unwrap();
         action_done(&incoming, &mut tx, "button_validate").await;
-        let order = create(
-            &mut tx,
-            "sale.order",
-            RawVals::new()
-                .set_cell("company_id", Cell::Id(company))
-                .set_cell("partner_id", Cell::Id(customer_id))
-                .set_commands(
-                    "order_line",
-                    [Command::Create(
-                        RawVals::new()
-                            .set_cell("product_id", Cell::Id(setup.item))
-                            .set_cell("product_uom_qty", Cell::Decimal(Decimal::from(3)))
-                            .set_cell("price_unit", Cell::Decimal(Decimal::from(50))),
-                    )],
-                ),
-        )
-        .await;
+        let order = fixture.order(&mut tx, 3, 50).await;
         action_done(&order, &mut tx, "action_confirm").await;
         let wizard = create(
             &mut tx,
@@ -496,7 +528,10 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
                 );
             }
         }
-        assert_eq!(posted_balance(&mut tx, deposits).await, Decimal::from(-80));
+        assert_eq!(
+            posted_balance(&mut tx, fixture.deposits).await,
+            Decimal::from(-80)
+        );
 
         // The return transfer credits its share of the discount. With three pieces it must
         // leave exactly the last third for the last credit, even with rounded quantities.
@@ -582,6 +617,16 @@ fn a_billed_lot_clears_interim_once_in_both_document_orders() {
 }
 
 async fn return_one(tx: &mut Transaction, delivery: &Records, delivered: &Records) -> Records {
+    return_goods(tx, delivery, delivered, 1, None).await
+}
+
+async fn return_goods(
+    tx: &mut Transaction,
+    delivery: &Records,
+    delivered: &Records,
+    quantity: i64,
+    destination: Option<Cell>,
+) -> Records {
     let Value::Map(result) = action(delivery, tx, "action_return").await else {
         unreachable!("Return form expected")
     };
@@ -589,13 +634,19 @@ async fn return_one(tx: &mut Transaction, delivery: &Records, delivered: &Record
         unreachable!("Return transfer expected")
     };
     let returned = delivery.browse([*id]).unwrap();
+    if let Some(location) = destination {
+        returned
+            .write(tx, RawVals::new().set_cell("location_dest_id", location))
+            .await
+            .unwrap();
+    }
     returned
         .related(tx, "move_ids")
         .await
         .unwrap()
         .write(
             tx,
-            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(Decimal::ONE)),
+            RawVals::new().set_cell("product_uom_qty", Cell::Decimal(quantity.into())),
         )
         .await
         .unwrap();

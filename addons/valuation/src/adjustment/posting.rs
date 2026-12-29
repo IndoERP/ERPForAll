@@ -592,7 +592,8 @@ async fn close(
             inc,
         )
         .await?;
-        super::attribution::restate(tx, u.company, d.id, issue, account, diff).await?;
+        super::attribution::restate(tx, u.company, d.id, issue, account, diff, Decimal::ZERO)
+            .await?;
         entries.push((account, diff));
     }
     Ok((Decimal::ZERO, plan.delta, entries))
@@ -739,7 +740,7 @@ async fn reopen(
         let account:i64=r.try_get(1).map_err(db)?;
         let amount:Decimal=r.try_get(2).map_err(db)?;
         let account=super::downstream::carry(env,tx,d.id,issue,d.date,-amount,Some(account),account,inc).await?;
-        super::attribution::restate(tx,u.company,d.id,issue,account,-amount).await?;
+        super::attribution::restate(tx,u.company,d.id,issue,account,-amount,Decimal::ZERO).await?;
         entries.push((account,-amount));
     }
     Ok((Decimal::ZERO, -value, entries))

@@ -42,6 +42,10 @@ pub(crate) struct IssueRestatement {
     account_id: Option<RecId>,
     #[field(float, digits = 0, required = true)]
     amount: Decimal,
+    /// The part expensed directly to the original delivery's COGS account.
+    /// It must never reprice a later return or invoice of the remaining units.
+    #[field(float, digits = 0, string = "COGS on other warehouse returns")]
+    returned_cogs: Decimal,
 }
 pub(super) async fn restate(
     tx: &mut Transaction,
@@ -50,9 +54,16 @@ pub(super) async fn restate(
     issue: i64,
     account: i64,
     amount: Decimal,
+    returned_cogs: Decimal,
 ) -> Result<()> {
-    if !amount.is_zero() {
-        tx.execute("INSERT INTO stock_cost_issue_restatement (company_id,adjustment_id,distribution_id,account_id,amount) VALUES ($1,$2,$3,$4,$5)",&[&company,&doc,&issue,&account,&amount]).await?;
+    if !amount.is_zero() || !returned_cogs.is_zero() {
+        tx.execute(
+            "INSERT INTO stock_cost_issue_restatement
+             (company_id,adjustment_id,distribution_id,account_id,amount,returned_cogs)
+             VALUES ($1,$2,$3,$4,$5,$6)",
+            &[&company, &doc, &issue, &account, &amount, &returned_cogs],
+        )
+        .await?;
     }
     Ok(())
 }
@@ -63,6 +74,15 @@ struct Portion {
     value: Decimal,
 }
 impl Portion {
+    /// Replay already restored same-pool returns to inventory. Any excess over
+    /// the quantity still with the customer went to a different cost pool.
+    fn separate_returns(&mut self, retained: Decimal, inc: Decimal) -> Result<Decimal> {
+        if self.qty == retained {
+            return Ok(Decimal::ZERO);
+        }
+        self.take(super::posting::add(self.qty, -retained)?, inc)
+    }
+
     fn take(&mut self, qty: Decimal, inc: Decimal) -> Result<Decimal> {
         let part = costing::cost_adjustment(self.qty, qty, self.value, inc)?.inventory_value;
         self.qty = super::posting::add(self.qty, -qty)?;
@@ -344,26 +364,22 @@ pub(super) async fn estimate(
         .await?
     {
         let id: i64 = row.try_get(0).map_err(db)?;
-        let amount = state.issues[&id].1.value;
-        if !row.try_get::<_, bool>(1).map_err(db)? {
-            cogs = super::posting::add(cogs, amount)?;
+        let mut part = state.issues[&id].1;
+        if part.value.is_zero() {
             continue;
         }
-        // The optional sales bridge records this marker only for interim deliveries.
-        // Take billed portions in settlement order to preserve per-line rounding.
-        let mut retained: Decimal = row.try_get(2).map_err(db)?;
-        let mut pending = amount;
-        for r in tx.query("SELECT sum(quantity) FROM stock_cost_sale_clearing
-            WHERE distribution_id=$1 AND NOT retired GROUP BY coalesce(original_line_id,invoice_line_id)
-            HAVING sum(quantity)>0 ORDER BY min(id)", &[&id]).await? {
-            if retained <= Decimal::ZERO { break; }
-            let taken = retained.min(r.try_get(0).map_err(db)?);
-            let part = costing::cost_adjustment(retained,taken,pending,inc)?.inventory_value;
-            retained = super::posting::add(retained,-taken)?;
-            pending = super::posting::add(pending,-part)?;
-            cogs = super::posting::add(cogs,part)?;
+        if !row.try_get::<_, bool>(1).map_err(db)? {
+            cogs = super::posting::add(cogs, part.value)?;
+            continue;
         }
-        interim = super::posting::add(interim, pending)?;
+        let returned = part.separate_returns(row.try_get(2).map_err(db)?, inc)?;
+        cogs = super::posting::add(cogs, returned)?;
+        let billed = crate::ledger::sales::billed_costs(tx, id, part.qty, part.value, inc).await?;
+        for (_, _, cost) in billed {
+            cogs = super::posting::add(cogs, cost)?;
+            part.value = super::posting::add(part.value, -cost)?;
+        }
+        interim = super::posting::add(interim, part.value)?;
     }
     Ok((state.pool.value, cogs, interim))
 }
@@ -407,9 +423,19 @@ pub(super) async fn propagate(
         if part.value.is_zero() {
             continue;
         }
-        // shortcut: goods that came back to another warehouse keep the cost they returned at, and the
-        // correction of these units stays with the issue. Carry it on like a transfer when needed.
-        let current=tx.query("SELECT abs(d.value)+coalesce((SELECT SUM(s.amount) FROM stock_cost_issue_restatement s WHERE s.distribution_id=d.id),0)-coalesce((SELECT SUM(a.value) FROM stock_cost_allocation a JOIN stock_cost_distribution r ON r.id=a.distribution_id AND r.cost_site_id IS NOT DISTINCT FROM d.cost_site_id WHERE a.source_id=d.id AND a.kind='return'),0) FROM stock_cost_distribution d WHERE d.id=$1",&[&id]).await?;
+        let current = tx.query(
+            "SELECT abs(d.value) + COALESCE((SELECT SUM(s.amount+COALESCE(s.returned_cogs,0))
+                FROM stock_cost_issue_restatement s WHERE s.distribution_id=d.id),0)
+                - COALESCE(r.restored,0), d.delivered_cogs_id, -d.quantity-COALESCE(r.qty,0)
+             FROM stock_cost_distribution d
+             LEFT JOIN LATERAL (
+                 SELECT sum(a.value) FILTER (WHERE z.cost_site_id IS NOT DISTINCT FROM d.cost_site_id) restored,
+                        sum(a.quantity) qty
+                 FROM stock_cost_allocation a JOIN stock_cost_distribution z ON z.id=a.distribution_id
+                 WHERE a.source_id=d.id AND a.kind='return'
+             ) r ON true
+             WHERE d.id=$1", &[&id],
+        ).await?;
         let base: Decimal = current[0].try_get(0).map_err(db)?;
         if super::posting::add(base, part.value)? < Decimal::ZERO {
             return Err(Error::validation(
@@ -428,8 +454,16 @@ pub(super) async fn propagate(
             inc,
         )
         .await?;
-        restate(tx, u.company, doc, id, account, part.value).await?;
-        balances.push((account, part.value));
+        let mut remaining = part;
+        let mut returned = Decimal::ZERO;
+        if let Some(cogs) = current[0].try_get::<_, Option<i64>>(1).map_err(db)? {
+            returned = remaining.separate_returns(current[0].try_get(2).map_err(db)?, inc)?;
+            if !returned.is_zero() {
+                balances.push((cogs, returned));
+            }
+        }
+        restate(tx, u.company, doc, id, account, remaining.value, returned).await?;
+        balances.push((account, remaining.value));
         assigned = super::posting::add(assigned, part.value)?;
     }
     if assigned != delta {
@@ -443,6 +477,25 @@ pub(super) async fn propagate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_returns_to_a_different_cost_pool_leave_an_expense_share() -> Result<()> {
+        let d = Decimal::from;
+        for amount in [-101, 101] {
+            let mut part = Portion {
+                qty: d(3),
+                value: d(amount),
+            };
+            assert_eq!(part.separate_returns(d(3), d(1))?, Decimal::ZERO);
+            let returned = part.separate_returns(d(2), d(1))?;
+            assert_eq!(returned, d(amount.signum() * 34));
+            assert_eq!(part.qty, d(2));
+            assert_eq!(part.value + returned, d(amount));
+            assert_eq!(part.separate_returns(d(0), d(1))?, d(amount) - returned);
+            assert_eq!(part.value, Decimal::ZERO);
+        }
+        Ok(())
+    }
+
     #[test]
     fn receipt_preview_matches_fifo_and_average_issue_shares() -> Result<()> {
         let d = Decimal::from;

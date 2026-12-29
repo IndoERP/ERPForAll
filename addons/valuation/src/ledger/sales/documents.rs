@@ -150,7 +150,11 @@ pub(crate) async fn invoice(invoices: &Records, tx: &mut Transaction, date: Date
                     if returned <= Decimal::ZERO {
                         continue;
                     }
+                    // The invoice limits the claim, the return sets the cost. Split the
+                    // remaining value with its quantity so the final credit gets any rounding.
                     take = take.min(returned);
+                    part.qty = returned;
+                    part.value = credit.try_get("returned_value").map_err(decode)?;
                 }
                 if let Some(selection) = &mut choices {
                     take = selection

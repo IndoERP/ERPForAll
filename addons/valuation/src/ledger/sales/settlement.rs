@@ -88,6 +88,39 @@ pub(in crate::ledger) async fn match_delivery(
     Ok(())
 }
 
+/// Preview and approval must allocate the same rounded amounts in invoice order.
+/// A billed return awaiting credit cannot absorb the share of an unbilled unit.
+pub(crate) async fn billed_costs(
+    tx: &mut Transaction,
+    delivery: i64,
+    retained: Decimal,
+    amount: Decimal,
+    inc: Decimal,
+) -> Result<Vec<(i64, i64, Decimal)>> {
+    let mut costs = Vec::new();
+    let mut delta = Part {
+        delivery: Some(delivery),
+        lot: None,
+        qty: retained,
+        value: amount,
+    };
+    for row in tx.query(include_str!("retained.sql"), &[&delivery]).await? {
+        if delta.qty.is_zero() {
+            break;
+        }
+        let qty = delta.qty.min(row.try_get(2).map_err(decode)?);
+        let cost = delta.take(qty, inc)?.value;
+        if !cost.is_zero() {
+            costs.push((
+                row.try_get(0).map_err(decode)?,
+                row.try_get(1).map_err(decode)?,
+                cost,
+            ));
+        }
+    }
+    Ok(costs)
+}
+
 /// An adjustment has already charged the original delivery counterpart (interim).
 /// Transfer the billed part to its original expense account on the adjustment date.
 /// Unbilled units retain the balance and take the adjusted cost when they are billed.
@@ -106,7 +139,7 @@ pub(in crate::ledger) async fn restate(
                     WHERE a.source_id=d.id AND a.kind='return'),0),s.amount
          FROM stock_cost_issue_restatement s
          JOIN stock_cost_distribution d ON d.id=s.distribution_id AND d.company_id=s.company_id
-         WHERE s.company_id=$1 AND s.adjustment_id=$2 AND d.delivered_cogs_id IS NOT NULL
+         WHERE s.company_id=$1 AND s.adjustment_id=$2 AND d.delivered_cogs_id IS NOT NULL AND s.amount<>0
          ORDER BY d.sale_root_move_id,d.id",
             &[&company, &adjustment],
         )
@@ -127,35 +160,23 @@ pub(in crate::ledger) async fn restate(
             cogs: row.try_get(8).map_err(decode)?,
             center: row.try_get(9).map_err(decode)?,
         };
-        let mut delta = Part {
-            delivery: Some(id),
-            lot: row.try_get(5).map_err(decode)?,
-            qty: row.try_get(10).map_err(decode)?,
-            value: row.try_get(11).map_err(decode)?,
-        };
+        let lot = row.try_get(5).map_err(decode)?;
+        let retained = row.try_get(10).map_err(decode)?;
+        let amount = row.try_get(11).map_err(decode)?;
         let (_, inc) = store::currency(tx, company).await?;
-        for billed in tx.query(
-            "SELECT max(invoice_id) FILTER (WHERE original_line_id IS NULL),
-                    COALESCE(original_line_id,invoice_line_id),sum(quantity)
-             FROM stock_cost_sale_clearing WHERE company_id=$1 AND distribution_id=$2 AND NOT retired
-             GROUP BY COALESCE(original_line_id,invoice_line_id) HAVING sum(quantity)>0
-             ORDER BY min(id)",
-            &[&company,&id],
-        ).await? {
-            if delta.qty <= Decimal::ZERO {
-                break;
-            }
+        for (invoice, line, value) in billed_costs(tx, id, retained, amount, inc).await? {
             let item = Item {
-                invoice: billed.try_get(0).map_err(decode)?,
-                line: billed.try_get(1).map_err(decode)?,
+                invoice,
+                line,
                 original: None,
             };
-            let qty = delta.qty.min(billed.try_get(2).map_err(decode)?);
-            let mut change = delta.take(qty, inc)?;
-            change.qty = Decimal::ZERO;
-            if !change.value.is_zero() {
-                sale.post(env, tx, item, accounts, date, change).await?;
-            }
+            let change = Part {
+                delivery: Some(id),
+                lot,
+                qty: Decimal::ZERO,
+                value,
+            };
+            sale.post(env, tx, item, accounts, date, change).await?;
         }
     }
     Ok(())
