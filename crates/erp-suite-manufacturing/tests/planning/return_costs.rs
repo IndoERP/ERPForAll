@@ -92,7 +92,7 @@ impl SalesFixture {
             .await
             .unwrap();
         let Cell::Str(report) = book.cell(tx, "delivered_balance").await.unwrap() else {
-            panic!("Missing delivered balance")
+            unreachable!("Delivered balance expected")
         };
         assert!(report.starts_with("Total · "), "{report}");
         assert_eq!(
@@ -136,7 +136,7 @@ impl SalesFixture {
         action_done(&request, tx, "action_submit").await;
         let review = request.with_user(self.reviewer);
         let Cell::Str(preview) = review.cell(tx, "current_estimate").await.unwrap() else {
-            panic!("The submitted correction should preview its allocation")
+            unreachable!("Allocation preview expected on the submitted correction")
         };
         for (name, value) in [
             ("Inventory ", inventory),

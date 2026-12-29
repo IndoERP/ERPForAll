@@ -480,7 +480,7 @@ mod tests {
     #[test]
     fn only_returns_to_a_different_cost_pool_leave_an_expense_share() -> Result<()> {
         let d = Decimal::from;
-        for amount in [-101, 101] {
+        for amount in [-101_i64, 101] {
             let mut part = Portion {
                 qty: d(3),
                 value: d(amount),
