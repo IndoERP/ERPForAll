@@ -121,11 +121,41 @@ fn grand_total(line: &str) -> bool {
             .any(|part| line.contains(part))
         && (!line.contains("PPN") || line.contains("TERMASUK") || line.contains("INCL"))
 }
+/// Positioned text in a PDF can lose line breaks. Only split a header when a
+/// complete calendar date separates the merchant from a grand total.
+fn joined_header(line: &str) -> Option<[&str; 3]> {
+    let at = line
+        .as_bytes()
+        .windows(5)
+        .rposition(|word| word.eq_ignore_ascii_case(b"total"))?;
+    let (header, total) = line.split_at(at);
+    let header = header.trim_end();
+    let (merchant, date) = header.split_at_checked(header.len().checked_sub(10)?)?;
+    let widths = date.split(['-', '/']).map(str::len);
+    if merchant.trim().is_empty()
+        || merchant.ends_with(|c: char| c.is_ascii_digit())
+        || !(widths.clone().eq([4, 2, 2]) || widths.eq([2, 2, 4]))
+        || !date.starts_with(|c: char| c.is_ascii_digit())
+        || !date.ends_with(|c: char| c.is_ascii_digit())
+        || !grand_total(&total.to_uppercase())
+    {
+        return None;
+    }
+    receipt_date(date)?;
+    Some([merchant, date, total])
+}
 fn suggest(text: &str) -> Suggestions {
     let mut result = Suggestions::default();
-    for raw in text.lines().map(str::trim).filter(|s| !s.is_empty()) {
+    for raw in text
+        .lines()
+        .flat_map(|line| joined_header(line).unwrap_or([line, "", ""]))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let line = raw.to_uppercase();
+        let is_total = grand_total(&line);
         if result.merchant.is_none()
+            && !is_total
             && raw.len() <= 160
             && raw.chars().any(char::is_alphabetic)
             && !["RECEIPT", "STRUK", "INVOICE", "BUKTI PEMBAYARAN"].contains(&line.as_str())
@@ -147,9 +177,8 @@ fn suggest(text: &str) -> Suggestions {
                 result.currency = Some(code);
             }
         }
-        if grand_total(&line)
-            && let Some(amount) = raw.split_whitespace().rev().find_map(receipt_amount)
-        {
+        // A cash tender or change on the same line makes the amount ambiguous.
+        if is_total && let Some(amount) = receipt_amount(raw) {
             result.total = Some(amount);
         }
     }
@@ -304,6 +333,42 @@ mod tests {
         assert_eq!(suggestion.currency, Some("IDR"));
         assert_eq!(suggestion.total, Some(Decimal::from(800000)));
     }
+    #[test]
+    fn pdf_text_can_join_the_merchant_date_and_total_without_line_breaks() {
+        let s = suggest("Contoh WF2026-12-18TOTAL USD 125.00");
+        assert_eq!(s.merchant.as_deref(), Some("Contoh WF"));
+        assert_eq!(s.date, Date::from_ymd(2026, 12, 18));
+        assert_eq!(s.currency, Some("USD"));
+        assert_eq!(s.total, Some(Decimal::from(125)));
+
+        let s = suggest("Café Contoh 18/12/2026Total: Rp 87.500");
+        assert_eq!(s.merchant.as_deref(), Some("Café Contoh"));
+        assert_eq!(s.date, Date::from_ymd(2026, 12, 18));
+        assert_eq!(s.currency, Some("IDR"));
+        assert_eq!(s.total, Some(Decimal::from(87500)));
+
+        let s = suggest("STRUK2026-12-18TOTAL USD 125.00");
+        assert_eq!(s.merchant, None);
+        assert_eq!(s.total, Some(Decimal::from(125)));
+    }
+
+    #[test]
+    fn ambiguous_or_invalid_dates_do_not_turn_other_amounts_into_grand_totals() {
+        for line in [
+            "Contoh2026-02-30TOTAL USD 125",
+            "Contoh2026-001-8TOTAL USD 125",
+            "Contoh12026-12-18TOTAL USD 125",
+            "Contoh2026-12-18TOTAL USD 125.00TUNAI USD 200.00",
+            "Contoh 2026-12-18 TOTAL USD 125.00 TUNAI USD 200.00",
+            "Contoh2026-12-18SUBTOTAL USD 100",
+            "Contoh2026-12-18TOTAL TAX USD 10",
+            "Contoh2026-12-18TOTAL ITEM 3",
+            "Contohé026-12-18TOTAL USD 125",
+        ] {
+            assert_eq!(suggest(line).total, None, "{line}");
+        }
+    }
+
     #[test]
     fn indonesian_receipt_discriminates_subtotal_grouping_and_grand_total() {
         let s =
